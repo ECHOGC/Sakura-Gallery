@@ -1,0 +1,39 @@
+@keyframes vault-rotate {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+.vault-glow-wrap {
+    position: relative; overflow: hidden; border-radius: 0.75rem;
+    background-color: #0f172a;
+    transition: box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1), filter 0.3s ease;
+}
+.vault-glow-wrap::before {
+    content: ""; position: absolute; top: -50%; left: -50%; width: 200%; height: 200%;
+    background: conic-gradient(transparent, rgba(255,255,255,0.05), transparent 20%);
+    animation: vault-rotate 8s linear infinite; transition: background 0.4s ease;
+}
+.vault-glow-wrap:hover::before {
+    background: conic-gradient(transparent, var(--vault-color), transparent 25%);
+    animation: vault-rotate 1.2s linear infinite;
+}
+.vault-glow-wrap:hover {
+    box-shadow: 0 0 40px -5px var(--vault-color), inset 0 0 20px var(--vault-color); z-index: 20;
+}
+.vault-img-container {
+    position: absolute; inset: 3px; border-radius: 0.6rem; background: #000; overflow: hidden; z-index: 1;
+}
+.vault-img-container img, .vault-img-container video {
+    opacity: 0.65; filter: grayscale(30%); transition: all 0.4s ease;
+}
+.vault-glow-wrap:hover .vault-img-container img, .vault-glow-wrap:hover .vault-img-container video {
+    opacity: 1; filter: grayscale(0%) brightness(1.1);
+}
+@keyframes epic-flash {
+    0% { opacity: 0.8; transform: scale(0.8); }
+    100% { opacity: 0; transform: scale(1.5); }
+}
+.vault-open-flash {
+    position: absolute; inset: 0; pointer-events: none; z-index: 10;
+    background: radial-gradient(circle at center, var(--vault-color) 0%, transparent 60%);
+    animation: epic-flash 0.8s cubic-bezier(0.1, 0.8, 0.2, 1) forwards; mix-blend-mode: screen;
+}

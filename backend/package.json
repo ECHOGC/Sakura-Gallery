@@ -1,0 +1,19 @@
+{
+  "name": "sakura-gallery-api",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Sakura Gallery server and media API",
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "5.3.0",
+    "file-type": "22.4.0",
+    "mysql2": "3.27.0"
+  }
+}

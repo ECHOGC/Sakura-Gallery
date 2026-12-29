@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="rose" x2=".3" y2="1"><stop stop-color="#ffd3dc"/><stop offset="1" stop-color="#f15d95"/></linearGradient>
+    <path id="leaf" d="M32 32C25 28 18 12 28 5L32 9 36 5C46 12 39 28 32 32" fill="url(#rose)"/>
+  </defs>
+  <use href="#leaf"/><use href="#leaf" transform="rotate(72 32 32)"/><use href="#leaf" transform="rotate(144 32 32)"/>
+  <use href="#leaf" transform="rotate(216 32 32)"/><use href="#leaf" transform="rotate(288 32 32)"/>
+  <circle cx="32" cy="32" r="4" fill="#fff3c8"/>
+</svg>

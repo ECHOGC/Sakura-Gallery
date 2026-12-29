@@ -1,0 +1,29 @@
+name: 问题报告
+description: 报告可以用测试文件复现的界面、部署或兼容性问题
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这里的内容对所有人公开。请用虚构数据复现，避免上传原图、坐标、密码、域名、日志全文或 .env。
+        如果问题可能使其他人访问你的相册，请改用 [安全反馈渠道](https://github.com/ECHOGC/Sakura-Gallery/security/policy)。
+  - type: input
+    id: environment
+    attributes:
+      label: 版本与环境
+      placeholder: Sakura Gallery 版本、操作系统、浏览器、Docker Compose 版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤
+      description: 请说明使用全新图库还是从旧版本迁移，以及如何用测试数据复现。
+    validations:
+      required: true
+  - type: textarea
+    id: results
+    attributes:
+      label: 实际结果和预期结果
+      description: 可以提供已去除私人信息的错误提示。
+    validations:
+      required: true

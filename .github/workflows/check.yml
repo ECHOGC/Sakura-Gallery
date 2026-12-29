@@ -1,0 +1,51 @@
+name: Gallery checks
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gallery-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Verify offline defaults
+        run: |
+          node --test scripts/init.test.mjs
+          node scripts/init.mjs
+          git check-ignore -q .env
+          docker compose config --quiet
+      - name: Test server and UI
+        run: |
+          npm ci --prefix backend --ignore-scripts
+          npm ci --prefix frontend --ignore-scripts
+          npm test --prefix backend
+          npm test --prefix frontend
+          mkdir -p frontend/public
+          echo "unpublished test marker" > frontend/public/private-marker.txt
+          npm run build --prefix frontend
+          test ! -e frontend/dist/private-marker.txt
+      - name: Run isolated MySQL and browser API smoke test
+        run: |
+          docker compose up --build --wait --wait-timeout 180
+          test "$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' http://127.0.0.1:3001/private-marker.txt)" = "404"
+          SAKURA_DISPOSABLE_TEST=yes node scripts/smoke.mjs
+      - name: Stop isolated services
+        if: always()
+        run: docker compose down --volumes
