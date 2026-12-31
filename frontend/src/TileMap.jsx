@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import { isVideo, locationOf } from './gallery.js'
+import { clusterPoints } from './clusters.js'
 
-export default function TileMap({ photos, onPick, initial, pair, choose }) {
+export default function TileMap({ photos, onPick, onGroup, initial, pair, choose }) {
   const box = useRef(null)
   const mapRef = useRef(null)
   const marker = useRef(null)
-  const callbacks = useRef({ choose, onPick })
+  const callbacks = useRef({ choose, onPick, onGroup })
   const [failed, setFailed] = useState(false)
-  useEffect(() => { callbacks.current = { choose, onPick } }, [choose, onPick])
+  useEffect(() => { callbacks.current = { choose, onPick, onGroup } }, [choose, onPick, onGroup])
 
   useEffect(() => {
     const map = mapRef.current = L.map(box.current, { attributionControl: false }).setView(initial || [20, 0], initial ? 12 : 2)
@@ -18,20 +19,33 @@ export default function TileMap({ photos, onPick, initial, pair, choose }) {
     })
     tiles.on('tileerror', () => setFailed(true)).addTo(map)
     if (photos) {
-      const bounds = []
-      for (const p of photos) {
-        const pos = locationOf(p.meta)
-        if (!pos) continue
-        const icon = document.createElement(isVideo(p) ? 'span' : 'img')
-        if (isVideo(p)) icon.textContent = '▶'
-        else { icon.src = p.url; icon.alt = ''; icon.loading = 'lazy' }
-        L.marker(pos, {
-          icon: L.divIcon({ html: icon, className: 'map-photo', iconSize: [42, 42], iconAnchor: [21, 42] }),
-          title: '查看照片'
-        }).addTo(map).on('click', () => callbacks.current.onPick(p.id))
-        bounds.push(pos)
+      const points = photos.map(photo => ({ photo, pos: locationOf(photo.meta) })).filter(item => item.pos)
+      if (points.length) map.fitBounds(points.map(p => p.pos), { padding: [35, 50], maxZoom: 13 })
+      const markers = L.layerGroup().addTo(map)
+      function update() {
+        markers.clearLayers()
+        const size = map.getSize()
+        const cells = clusterPoints(points, pos => map.latLngToContainerPoint(pos), size.x, size.y)
+        for (const group of cells) {
+          const { photo, pos } = group[0]
+          const many = group.length > 1
+          const icon = document.createElement(many || isVideo(photo) ? 'span' : 'img')
+          if (many) icon.textContent = String(group.length)
+          else if (isVideo(photo)) icon.textContent = '▶'
+          else { icon.src = photo.thumbnail || photo.url; icon.alt = ''; icon.loading = 'lazy' }
+          const title = many ? '查看这里的 ' + group.length + ' 项' : '查看照片'
+          L.marker(pos, {
+            icon: L.divIcon({ html: icon, className: many ? 'map-photo map-group' : 'map-photo',
+              iconSize: [42, 42], iconAnchor: [21, 42] }),
+            title, alt: title
+          }).addTo(markers).on('click', () => {
+            if (many) callbacks.current.onGroup(group.map(p => p.photo))
+            else callbacks.current.onPick(photo.id)
+          })
+        }
       }
-      if (bounds.length) map.fitBounds(bounds, { padding: [35, 50], maxZoom: 13 })
+      map.on('moveend resize', update)
+      update()
     } else {
       map.on('click', e => callbacks.current.choose(e.latlng.lat, e.latlng.wrap().lng))
     }

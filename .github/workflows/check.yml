@@ -41,6 +41,10 @@ jobs:
           echo "unpublished test marker" > frontend/public/private-marker.txt
           npm run build --prefix frontend
           test ! -e frontend/dist/private-marker.txt
+      - name: Check desktop, mobile and privacy workflows in Chrome
+        run: |
+          npm ci --prefix scripts --ignore-scripts
+          node scripts/ui-smoke.mjs
       - name: Run isolated MySQL and browser API smoke test
         run: |
           docker compose up --build --wait --wait-timeout 180

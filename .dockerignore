@@ -6,6 +6,7 @@
 !backend/config.js
 !backend/media.js
 !backend/photos.js
+!backend/previews.js
 !backend/server.js
 !backend/session.js
 !backend/package.json

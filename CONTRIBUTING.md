@@ -4,7 +4,7 @@
 
 ## 开发流程
 
-使用 Node.js 24 和 npm。两份锁文件分别管理前后端，更新依赖时请同步提交对应的锁文件。
+使用 Node.js 24 和 npm。前端、后端、浏览器测试分别维护各自的锁文件，更新依赖时请同步提交对应的锁文件。
 
 ```sh
 npm ci --prefix backend --ignore-scripts
@@ -13,7 +13,11 @@ node --test scripts/init.test.mjs
 npm test --prefix backend
 npm test --prefix frontend
 npm run build --prefix frontend
+npm ci --prefix scripts --ignore-scripts
+node scripts/ui-smoke.mjs
 ```
+
+浏览器测试在 Windows 使用本机 Edge，在 Linux 使用本机 Chrome。脚本启动独立的回环服务和临时浏览器上下文。测试库包含一万张合成照片和一条隐私记录，所有瓦片请求使用本地占位图。无需读取 `.env` 或连接实际数据库。测试依赖不会进入部署镜像。
 
 以独立的 MySQL 测试库启动后台，避免指向已有图库。Vite 开发服务器将同源的 `/api` 转发给本地 3001 端口。发布构建由后端直接提供静态文件。
 

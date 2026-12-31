@@ -11,7 +11,7 @@ WORKDIR /app/backend
 ENV NODE_ENV=production
 COPY backend/package.json backend/package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
-COPY backend/ai.js backend/app.js backend/config.js backend/media.js backend/photos.js backend/server.js backend/session.js ./
+COPY backend/ai.js backend/app.js backend/config.js backend/media.js backend/photos.js backend/previews.js backend/server.js backend/session.js ./
 COPY --from=ui /build/dist /app/frontend/dist
 USER node
 EXPOSE 3001

@@ -43,6 +43,11 @@ function memoryDB() {
       const { url, timestamp } = row;
       return [[{ prefix: url.slice(0, 8192), tail: url.slice(-4), encodedSize: url.length, timestamp }]];
     }
+    if (sql.startsWith('SELECT IF(OCTET_LENGTH(')) {
+      const [maximum, id] = args;
+      const row = rows.get(id);
+      return [row ? [{ id, source: row.url.length <= maximum ? row.url : null }] : []];
+    }
     if (sql.startsWith('SELECT SUBSTRING(')) {
       const [first, length, id, stamp, size] = args;
       const row = rows.get(id);
@@ -51,18 +56,21 @@ function memoryDB() {
       return [[{ chunk: Buffer.from(row.url.slice(first - 1, first - 1 + length)) }]];
     }
     if (sql.startsWith('UPDATE ')) {
-      const [meta, value, flag, state, id] = args;
+      assert.match(sql, /timestamp = \? AND CAST\(analysis AS BINARY\) <=> CAST\(\? AS BINARY\) AND analyzing <=> \?/);
+      const [meta, value, flag, state, id, stamp, original, previous] = args;
       const row = rows.get(id);
-      if (!row) return [{ affectedRows: 0 }];
+      if (!row || row.timestamp !== stamp || row.analysis !== original || row.analyzing !== previous) {
+        return [{ affectedRows: 0 }];
+      }
       if (meta) row.analysis = value;
       if (flag) row.analyzing = state;
       return [{ affectedRows: 1 }];
     }
     if (sql.startsWith('DELETE ')) {
       assert.match(sql, /timestamp = \? AND CAST\(analysis AS BINARY\) = CAST\(\? AS BINARY\)/);
-      const [id, timestamp, analysis] = args;
+      const [id, timestamp, analysis, analyzing] = args;
       const row = rows.get(id);
-      const same = row && row.timestamp === timestamp && row.analysis === analysis;
+      const same = row && row.timestamp === timestamp && row.analysis === analysis && row.analyzing === analyzing;
       return [{ affectedRows: same && rows.delete(id) ? 1 : 0 }];
     }
     assert.fail('Unexpected statement');
@@ -113,7 +121,7 @@ test('session guards every media, metadata and AI route before parsing bodies', 
   assert.match(guest.headers.get('cache-control'), /no-store/);
   for (const [route, method] of [['/photos', 'GET'], ['/photos', 'POST'], ['/photos/one', 'GET'],
     ['/photos/one', 'PUT'], ['/photos/one', 'DELETE'], ['/photos/one/media', 'HEAD'],
-    ['/photos/one/media', 'GET'], ['/ai/describe', 'POST']]) {
+    ['/photos/one/media', 'GET'], ['/photos/one/preview', 'GET'], ['/ai/describe', 'POST']]) {
     assert.equal((await call(route, method)).status, 401);
   }
   assert.equal(db.calls.length, 0);
@@ -245,6 +253,83 @@ test('CRUD returns metadata and never sends an entire Base64 payload in JSON', a
   assert.equal((await call('/photos/p-1', 'DELETE')).status, 200);
   for (const path of ['/photos/p-1', '/photos/p-1/media']) assert.equal((await call(path)).status, 404);
   assert.equal((await call('/photos/p-1', 'DELETE')).status, 404);
+});
+
+test('previews are oriented, stripped of EXIF, size limited and invalidated after delete', async t => {
+  const sharp = require('sharp');
+  const source = await sharp({ create: { width: 720, height: 480, channels: 3, background: '#553388' } })
+    .withMetadata({ orientation: 6 }).jpeg().toBuffer();
+  const { call, login, db } = await fixture(t);
+  await login();
+  const post = await call('/photos', 'POST', { ...record, url: 'data:image/jpeg;base64,' + source.toString('base64') });
+  assert.equal((await post.json()).previews, true);
+  const path = '/photos/' + record.id + '/preview';
+  const result = await call(path);
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('content-type'), 'image/webp');
+  assert.match(result.headers.get('cache-control'), /private, no-store/);
+  const bytes = Buffer.from(await result.arrayBuffer());
+  const metadata = await sharp(bytes).metadata();
+  assert.equal(metadata.width, 256);
+  assert.equal(metadata.height, 384);
+  assert.equal(metadata.exif, undefined);
+  const reads = db.calls.length;
+  assert.deepEqual(Buffer.from(await (await call(path)).arrayBuffer()), bytes);
+  assert.equal(db.calls.length, reads);
+  assert.equal((await call(path + '?size=999')).status, 400);
+  const large = await sharp(Buffer.from(await (await call(path + '?size=1280')).arrayBuffer())).metadata();
+  assert.equal(large.height, 720);
+  assert.deepEqual(Buffer.from(await (await call('/photos/p-1/media')).arrayBuffer()), source);
+  await call('/session', 'DELETE');
+  assert.equal((await call(path)).status, 401);
+  await login();
+  const renewed = db.calls.length;
+  assert.equal((await call(path)).status, 200);
+  assert.equal(db.calls.length, renewed + 1);
+  await call('/photos/p-1', 'PUT', { analysis: JSON.stringify({ deletedAt: 100 }) });
+  await call('/photos/p-1', 'DELETE');
+  assert.equal((await call(path)).status, 404);
+});
+
+test('preview work is coalesced and a revoked session never receives the pending result', { timeout: 6000 }, async t => {
+  const { call, login, db } = await fixture(t);
+  await login();
+  const arrived = Promise.withResolvers(), read = Promise.withResolvers();
+  const path = '/photos/' + record.id + '/preview';
+  let calls = 0;
+  db.execute = () => { calls++; arrived.resolve(); return read.promise; };
+  const views = [call(path), call(path)];
+  await arrived.promise;
+  await call('/session', 'DELETE');
+  read.resolve([[{ id: record.id, source: png }]]);
+  for (const req of views) assert.equal((await req).status, 401);
+  assert.equal(calls, 1);
+});
+
+test('revision checks keep stale edits and deletes from overwriting another tab', async t => {
+  const { call, login, db } = await fixture(t);
+  await login();
+  const path = '/photos/' + record.id;
+  const old = await (await call('/photos', 'POST', { ...record, analysis: null })).json();
+  assert.match(old.revision, /^[\w-]{43}$/);
+  const match = { 'If-Match': '"' + old.revision + '"' };
+  const change = { analysis: JSON.stringify({ isPrivate: true, deletedAt: 100 }) };
+  const saved = await call(path, 'PUT', change, match);
+  assert.equal(saved.status, 200);
+  const current = await saved.json();
+  assert.notEqual(current.revision, old.revision);
+  assert.equal((await call(path)).headers.get('ETag'), '"' + current.revision + '"');
+  assert.equal((await call(path, 'PUT', { analysis: 'stale' }, match)).status, 412);
+  assert.equal((await call(path, 'DELETE', null, match)).status, 412);
+  assert.equal((await call(path, 'PUT', change, { 'If-Match': '*' })).status, 412);
+  assert.equal(db.rows.get(record.id).analysis, change.analysis);
+  const execute = db.execute;
+  db.execute = (sql, args) => {
+    if (sql.startsWith('UPDATE ')) db.rows.get(record.id).analysis = 'newer version';
+    return execute(sql, args);
+  };
+  assert.equal((await call(path, 'PUT', change, { 'If-Match': '"' + current.revision + '"' })).status, 412);
+  assert.equal(db.rows.get(record.id).analysis, 'newer version');
 });
 
 test('permanent delete rejects invalid trash markers and concurrent restores', async t => {

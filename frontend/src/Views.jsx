@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CloudUpload, Diamond, Film, Heart, Image, LockKeyhole, RefreshCw, Shuffle } from 'lucide-react'
+import Timeline from './Timeline.jsx'
+import PageNav, { usePage } from './PageNav.jsx'
 import { captured, dateLabel, isVideo } from './gallery.js'
 import { IconButton, Thumb } from './ui.jsx'
 
@@ -32,21 +34,35 @@ export function Empty({ route, search, clear, album, upload, limit, first }) {
   </div>
 }
 
+const motions = new WeakMap()
+function rest(event) {
+  const el = event.currentTarget
+  cancelAnimationFrame(motions.get(el))
+  motions.delete(el)
+  el.style.transform = ''
+}
+
 function tilt(event) {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   const el = event.currentTarget
-  const r = el.getBoundingClientRect()
-  const x = (event.clientX - r.left) / r.width - 0.5
-  const y = (event.clientY - r.top) / r.height - 0.5
-  el.style.transform = 'perspective(950px) rotateX(' + -20 * y + 'deg) rotateY(' + x * 20 + 'deg) scale(1.045)'
+  const { clientX, clientY } = event
+  cancelAnimationFrame(motions.get(el))
+  motions.set(el, requestAnimationFrame(() => {
+    if (!el.isConnected) return
+    const r = el.getBoundingClientRect()
+    const x = (clientX - r.left) / r.width - 0.5
+    const y = (clientY - r.top) / r.height - 0.5
+    el.style.transform = 'perspective(950px) rotateX(' + -20 * y + 'deg) rotateY(' + x * 20 + 'deg) scale(1.045)'
+  }))
 }
 
-function Card({ photo, onPick, selected, selecting, vault }) {
+const Card = memo(function Card({ photo, onPick, selected, selecting, vault, position, tabStop, onFocus }) {
   const m = photo.meta
   return <button aria-label={(isVideo(photo) ? '视频 ' : '照片 ') + dateLabel(captured(photo), true)}
     aria-pressed={selecting ? selected : undefined} onClick={e => onPick(photo.id, e.shiftKey)}
+    tabIndex={tabStop ? 0 : -1} onFocus={() => onFocus(position)} data-position={position}
     onMouseMove={vault && !selecting ? tilt : undefined}
-    onMouseLeave={e => { e.currentTarget.style.transform = '' }}
+    onMouseLeave={rest}
     className={'tile group ' + (vault ? 'vault-glow-wrap aspect-[3/4]' : 'aspect-square') + (selected ? ' selected' : '')}>
     <span className={vault ? 'vault-img-container' : 'absolute inset-0'}>
       <Thumb photo={photo}/>
@@ -63,7 +79,7 @@ function Card({ photo, onPick, selected, selecting, vault }) {
         {selected ? <CheckCircle2 fill="#347bfa" size={23}/> : <Circle size={23}/>}</span>}
     </span>
   </button>
-}
+})
 
 function Spotlight({ photos, onPick }) {
   const [id, setId] = useState(null)
@@ -75,7 +91,8 @@ function Spotlight({ photos, onPick }) {
   const step = n => setId(photos[(index + n + photos.length) % photos.length].id)
   return <section className="spotlight" aria-label="收藏回顾">
     <button className="cover" aria-label={'查看收藏 · ' + title} onClick={() => onPick(photo.id)}>
-      <img key={photo.id} alt="" src={photo.url} decoding="async" fetchPriority="high"/>
+      <img key={photo.id} alt="" src={photo.cover || photo.url} decoding="async" fetchPriority="high"
+        onError={e => { e.currentTarget.hidden = true }}/>
       <span className="cover-copy" aria-live="polite">
         <span><Heart size={15} fill="currentColor"/>收藏回顾</span>
         <strong>{title}</strong>
@@ -90,25 +107,11 @@ function Spotlight({ photos, onPick }) {
   </section>
 }
 
-export function Grid({ photos, onPick, selected, selecting, vault, order, covers, gridSize }) {
-  const groups = useMemo(() => {
-    const dates = new Map()
-    for (const p of photos) {
-      const day = vault ? '' : dateLabel(order === 'capture_desc' ? captured(p) : p.timestamp)
-      if (!dates.has(day)) dates.set(day, [])
-      dates.get(day).push(p)
-    }
-    return [...dates]
-  }, [photos, vault, order])
-  return <div className={'scroll-area timeline grid-' + gridSize}>
-    {covers?.length > 0 && <Spotlight photos={covers} onPick={onPick}/>}
-    {groups.map(([day, list]) => <section key={day} className="mb-6">
-      {day && <h3 className="date-heading">{day}<span>{list.length} 项</span></h3>}
-      <div className={vault ? 'vault-grid' : 'photo-grid'}>{list.map(p =>
-        <Card key={p.id} photo={p} onPick={onPick} selected={selected.has(p.id)} selecting={selecting} vault={vault}/>
-      )}</div>
-    </section>)}
-  </div>
+export function Grid({ photos, onPick, selected, selecting, vault, order, covers, gridSize, opened, search }) {
+  return <Timeline {...{ photos, vault, order, gridSize, opened, search, selecting }}
+    cover={covers?.length > 0 && <Spotlight photos={covers} onPick={onPick}/>}
+    renderCard={(photo, props) => <Card key={photo.id} photo={photo} onPick={onPick}
+      selected={selected.has(photo.id)} {...{ selecting, vault }} {...props}/>}/>
 }
 
 function seeded(id, salt) {
@@ -125,17 +128,21 @@ function seeded(id, salt) {
 export function Wall({ photos, onPick }) {
   const [seed, setSeed] = useState(0)
   const [wind, setWind] = useState(false)
+  const container = useRef(null)
+  const page = usePage(photos.length, 36, () => container.current?.scrollTo(0, 0))
   const timer = useRef()
   useEffect(() => () => clearTimeout(timer.current), [])
-  const cards = useMemo(() => photos.map(photo => {
-    const random = seeded(photo.id, seed * 777)
-    return { photo, order: random(), style: {
+  const deck = useMemo(() => photos.map(photo => ({ photo, order: seeded(photo.id, seed * 777)() }))
+    .sort((a, b) => a.order - b.order).map(item => item.photo), [photos, seed])
+  const cards = useMemo(() => deck.slice(page.start, page.end).map(photo => {
+    const random = seeded(photo.id, seed * 777 + 1)
+    return { photo, style: {
       '--tilt': (random() - 0.5) * 18 + 'deg',
       '--depth': Math.round(random() * 86) + 'px',
       '--shift': (random() - 0.5) * 24 + 'px',
       '--blow': (random() - 0.5) * 300 + 'px'
     }}
-  }).sort((a, b) => a.order - b.order), [photos, seed])
+  }), [deck, seed, page.start, page.end])
 
   function shuffle() {
     setWind(true)
@@ -145,17 +152,20 @@ export function Wall({ photos, onPick }) {
     }, window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500)
   }
   return <>
-    <div className="wall-scroll">
+    <div className="wall-scroll" ref={container}>
       <div className={'wall ' + (wind ? 'wind' : '')}>{cards.map(({ photo, style }) =>
         <button aria-label={'查看影像 ' + dateLabel(captured(photo))} className="wall-card" key={photo.id} style={style}
-          onClick={() => onPick(photo.id)}>
-          <span onMouseMove={tilt} onMouseLeave={e => { e.currentTarget.style.transform = '' }}>
+          onClick={() => onPick(photo.id, false, deck.map(p => p.id))}>
+          <span onMouseMove={tilt} onMouseLeave={rest}>
             <Thumb photo={photo}/><span className="mt-3 flex items-center justify-center gap-2 text-xs font-medium tracking-wide text-slate-600">
               {isVideo(photo) ? <Film size={14}/> : <Image size={14}/>}{dateLabel(captured(photo))}
             </span>
           </span>
         </button>)}</div>
     </div>
-    <button className="secondary shuffle" disabled={wind} onClick={shuffle}><Shuffle/>随机洗牌</button>
+    <div className="wall-controls surface">
+      <PageNav page={page} label="照片墙"/>
+      <button className="secondary" disabled={wind} onClick={shuffle}><Shuffle/>随机洗牌</button>
+    </div>
   </>
 }

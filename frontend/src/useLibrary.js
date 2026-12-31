@@ -8,6 +8,14 @@ export function useLibrary(notify) {
   const [error, setError] = useState('')
   const [progress, setProgress] = useState('')
   const active = useRef(null)
+  const stopRequested = useRef(false)
+
+  // A write may already have committed when a request is aborted. Stop at
+  // record boundaries so the results on screen match the server's replies.
+  function stopBatch() {
+    stopRequested.current = true
+    setProgress(p => p && { ...p, stopping: true })
+  }
 
   async function refresh() {
     if (active.current) return
@@ -34,16 +42,18 @@ export function useLibrary(notify) {
 
   // Stream one file at a time to keep memory bounded for video imports.
   // Commit a change in the UI only after the corresponding server write.
-  async function run(items, action, write, onSuccess) {
+  async function run(items, action, write, onSuccess, onError) {
     if (active.current || !items.length) return false
     const ac = active.current = new AbortController()
+    stopRequested.current = false
     let failed = 0
     let reason = ''
     const results = []
     try {
       for (const [index, item] of items.entries()) {
         if (ac.signal.aborted) return false
-        setProgress(action + ' ' + (index + 1) + ' / ' + items.length)
+        if (stopRequested.current) break
+        setProgress({ action, current: index + 1, total: items.length })
         try {
           const result = await write(item, ac.signal)
           if (ac.signal.aborted) return false
@@ -52,9 +62,16 @@ export function useLibrary(notify) {
           if (ac.signal.aborted) return false
           failed++
           reason ||= e.message
+          onError?.(e)
         }
       }
+      const skipped = items.length - failed - results.length
       onSuccess(results)
+      if (skipped) {
+        notify('已停止' + action + '。完成 ' + results.length + ' 项，未处理 ' + skipped + ' 项。' +
+          (failed ? '失败 ' + failed + ' 项。' + reason : ''), !!failed)
+        return false
+      }
       if (failed) notify(items.length === 1 ? reason : '完成 ' + results.length + ' 项，失败 ' + failed + ' 项。' + reason, true)
       else notify('已' + action + (items.length > 1 ? ' ' + items.length + ' 项' : ''))
       return failed === 0
@@ -71,7 +88,7 @@ export function useLibrary(notify) {
     }, added => setPhotos(prev => [...added.reverse(), ...prev]))
   }
 
-  function change(ids, action, edit) {
+  function change(ids, action, edit, onError) {
     if (!edit && !window.confirm('永久删除选中的 ' + ids.length + ' 个文件？原件将从服务器删除，无法撤销。')) {
       return Promise.resolve(false)
     }
@@ -81,17 +98,18 @@ export function useLibrary(notify) {
       if (!photo) throw Error('文件不存在，请刷新')
       if (!edit) {
         if (!photo.meta.deletedAt) throw Error('请先移入回收站')
-        await api.remove(id, signal)
+        await api.remove(id, signal, photo.revision)
         return [id, null]
       }
       const meta = { ...photo.meta, ...edit(photo.meta) }
-      await api.update(id, meta, signal)
-      return [id, { ...photo, meta }]
+      const result = await api.update(id, meta, signal, photo.revision)
+      return [id, { ...photo, meta, revision: result?.revision }]
     }, entries => {
       const updates = new Map(entries)
+      if (!updates.size) return
       setPhotos(prev => prev.map(p => updates.has(p.id) ? updates.get(p.id) : p).filter(Boolean))
-    })
+    }, onError)
   }
 
-  return { photos, loading, error, progress, refresh, upload, change }
+  return { photos, loading, error, progress, refresh, upload, change, stopBatch }
 }
