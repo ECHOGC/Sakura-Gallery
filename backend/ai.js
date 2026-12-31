@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { validateDataUrl } = require('./media');
+const { cancelled } = require('./session');
 
 const MAX_IMAGE = 2 * 1024 * 1024;
 const MAX_REPLY = 128 * 1024;
@@ -56,6 +57,7 @@ function registerAI(app, { env = process.env, request = globalThis.fetch, clock 
     } catch {
       return res.status(400).json({ error: '需要不超过 2 MiB 的 JPEG、PNG 或 WebP 预览图' });
     }
+    if (cancelled(res)) return;
     const now = clock();
     while (starts.length && starts[0] <= now - 60000) starts.shift();
     if (active >= 2 || starts.length >= 15) {
@@ -64,6 +66,8 @@ function registerAI(app, { env = process.env, request = globalThis.fetch, clock 
     starts.push(now);
     active++;
     const stop = new AbortController();
+    const session = res.locals.sessionSignal;
+    const signal = session ? AbortSignal.any([stop.signal, session]) : stop.signal;
     const abort = () => stop.abort();
     const timeout = setTimeout(abort, 30000);
     res.once('close', abort);
@@ -71,7 +75,7 @@ function registerAI(app, { env = process.env, request = globalThis.fetch, clock 
       const headers = { 'Content-Type': 'application/json' };
       if (cfg.key) headers.Authorization = 'Bearer ' + cfg.key;
       const upstream = await request(cfg.url, {
-        method: 'POST', redirect: 'error', headers, signal: stop.signal,
+        method: 'POST', redirect: 'error', headers, signal,
         body: JSON.stringify({
           model: cfg.model, max_tokens: 480,
           messages: [{ role: 'user', content: [
@@ -85,9 +89,9 @@ function registerAI(app, { env = process.env, request = globalThis.fetch, clock 
         throw new Error('Provider unavailable');
       }
       const text = await readDescription(upstream.body);
-      res.json({ text });
+      if (!cancelled(res)) res.json({ text });
     } catch {
-      if (!res.destroyed) res.status(stop.signal.aborted ? 504 : 502).json({ error: 'AI 服务暂不可用，原始照片仍保留在相册中' });
+      if (!cancelled(res)) res.status(stop.signal.aborted ? 504 : 502).json({ error: 'AI 服务暂不可用，原始照片仍保留在相册中' });
     } finally {
       clearTimeout(timeout);
       res.off('close', abort);

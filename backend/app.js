@@ -73,6 +73,7 @@ function createApp({ db, config, registerAI = ai, clock = Date.now,
 
   // A database error, a parser failure or an upstream failure can contain private data.
   app.use((error, req, res, next) => {
+    if (res.destroyed) return;
     if (res.headersSent) return res.destroy();
     const errors = {
       400: '请求参数有误', 404: '找不到照片', 409: '照片编号已存在',

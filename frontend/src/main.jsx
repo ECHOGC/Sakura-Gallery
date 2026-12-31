@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ArrowRight, LoaderCircle, LockKeyhole, RefreshCw } from 'lucide-react'
 import { api } from './api.js'
@@ -62,10 +62,19 @@ function Login({ checking, retry, message, onLogin }) {
 function App() {
   const [state, setState] = useState({ checking: true })
   const [attempt, setAttempt] = useState(0)
+  const channel = useRef(null)
+  const generation = useRef(0)
+
+  function logout() {
+    generation.current++
+    setState({})
+    channel.current?.postMessage('logout')
+  }
 
   async function accept(session, signal) {
+    const ticket = generation.current
     const prefs = await loadSettings()
-    if (!signal?.aborted) setState({ session, prefs })
+    if (!signal?.aborted && ticket === generation.current) setState({ session, prefs })
   }
 
   useEffect(() => {
@@ -78,15 +87,34 @@ function App() {
     }).catch(error => {
       if (!ac.signal.aborted) setState({ message: error.message, failed: true })
     })
-    const expire = () => setState({ message: '登录已过期，请重新登录' })
+    const expire = () => {
+      generation.current++
+      ac.abort()
+      setState({ message: '登录已结束，请重新登录' })
+    }
+    // Never send a cookie, a password or the user's library to another tab.
+    try {
+      channel.current = new BroadcastChannel('sakura-gallery-session')
+      channel.current.onmessage = event => { if (event.data === 'logout') expire() }
+    } catch { /* Storage isolation can disable cross-tab messaging. */ }
+    const restore = event => {
+      if (!event.persisted) return
+      expire()
+      setState({ checking: true })
+      setAttempt(n => n + 1)
+    }
+    window.addEventListener('pageshow', restore)
     window.addEventListener('session-expired', expire)
     return () => {
       ac.abort()
+      channel.current?.close()
+      channel.current = null
+      window.removeEventListener('pageshow', restore)
       window.removeEventListener('session-expired', expire)
     }
   }, [attempt])
 
-  if (state.session) return <Gallery session={state.session} initialSettings={state.prefs} onLogout={() => setState({})}/>
+  if (state.session) return <Gallery session={state.session} initialSettings={state.prefs} onLogout={logout}/>
   return <Login checking={state.checking} message={state.message}
     retry={state.failed ? () => setAttempt(n => n + 1) : null} onLogin={accept}/>
 }

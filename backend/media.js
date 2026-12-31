@@ -2,6 +2,7 @@
 
 const { Readable } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
+const { cancelled } = require('./session');
 
 const MEDIA_TYPES = [
   'image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif',
@@ -52,8 +53,9 @@ function byteRange(header, size) {
 
 // Existing installations use LONGTEXT data URLs. Slice only the Base64
 // quartets the client needs. Backpressure bounds memory even for older videos.
-async function* readBlocks(db, id, row, offset, { start, end }) {
+async function* readBlocks(db, id, row, offset, { start, end }, signal) {
   for (let pos = start - start % 3; pos <= end; pos += BLOCK) {
+    signal?.throwIfAborted();
     const count = Math.min(BLOCK, end - pos + 1);
     const firstChar = offset + pos / 3 * 4 + 1; // MySQL SUBSTRING is one-based
     const [[part]] = await db.execute(
@@ -61,6 +63,7 @@ async function* readBlocks(db, id, row, offset, { start, end }) {
       'WHERE id = ? AND timestamp = ? AND OCTET_LENGTH(url) = ?',
       [firstChar, Math.ceil(count / 3) * 4, id, row.timestamp, row.encodedSize]
     );
+    signal?.throwIfAborted();
     if (!part) throw new Error('Media changed while streaming');
     const decoded = Buffer.from(part.chunk.toString(), 'base64');
     if (decoded.length < count) throw new Error('Invalid stored media');
@@ -74,9 +77,11 @@ async function sendMedia(db, req, res) {
     'SELECT LEFT(url, 8192) AS prefix, RIGHT(url, 4) AS tail, ' +
     'OCTET_LENGTH(url) AS encodedSize, timestamp FROM photos WHERE id = ?', [id]
   );
+  if (cancelled(res)) return;
   if (!row) invalid(404);
   const { bytes, type, offset } = await inspect(row.prefix, row.tail, Number(row.encodedSize),
     Infinity, MEDIA_TYPES);
+  if (cancelled(res)) return;
   res.set('Accept-Ranges', 'bytes');
   const range = req.get('If-Range') ? undefined : req.get('Range');
   const part = byteRange(range, bytes);
@@ -87,8 +92,11 @@ async function sendMedia(db, req, res) {
   res.set('Content-Type', type);
   res.set('Content-Length', String(part.end - part.start + 1));
   if (req.method === 'HEAD') return res.end();
-  const chunks = readBlocks(db, id, row, offset, part);
-  await pipeline(Readable.from(chunks, { highWaterMark: 1 }), res);
+  // Abort the stream on revocation, including a slow response waiting for a
+  // socket to drain. A pending SQL read may finish but no next block is read.
+  const signal = res.locals.sessionSignal;
+  const chunks = readBlocks(db, id, row, offset, part, signal);
+  await pipeline(Readable.from(chunks, { highWaterMark: 1 }), res, { signal });
 }
 
 module.exports = { validateDataUrl, sendMedia, byteRange };

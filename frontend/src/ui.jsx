@@ -32,7 +32,7 @@ export function Thumb({ photo }) {
   const common = { src: photo.url, className: 'size-full object-cover', onError: () => setFailed(true) }
   if (failed) return <span className="muted flex h-full flex-col items-center justify-center gap-2 text-xs"><ImageOff/>无法预览</span>
   return isVideo(photo) ? <video {...common} muted playsInline preload="metadata"/>
-    : <img {...common} alt="" loading="lazy" decoding="async"/>
+    : <img {...common} alt="" loading="lazy" decoding="async" onLoad={e => e.currentTarget.classList.add('ready')}/>
 }
 
 export function MusicPlayer({ file, close }) {

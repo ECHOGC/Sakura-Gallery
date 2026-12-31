@@ -28,7 +28,7 @@ export default function Sidebar({ route, go, open, toggle, config, albums, creat
       <div className="flex h-[76px] shrink-0 items-center justify-between px-5">
         <div className="brand">{logo ? <img className={'size-8 object-cover ' + config.appIconShape} src={logo} alt=""/>
           : config.appIconText ? <span className={'custom-icon ' + config.appIconShape}>{config.appIconText}</span>
-            : <img width="31" height="31" src={blossom} alt=""/>}Sakura<span>+</span></div>
+            : <img width="31" height="31" src={blossom} alt=""/>}Sakura<span className="brand-gallery">Gallery</span></div>
         <IconButton label="关闭侧栏" icon={X} onClick={toggle} className="md:hidden!"/>
       </div>
       <nav className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-3 pb-5">

@@ -13,6 +13,27 @@ export const mediaURL = id => {
 export const cleanText = value => typeof value === 'string' || typeof value === 'number' ? String(value) : ''
 export const isVideo = p => p.meta.mimeType.startsWith('video/')
 export const captured = p => Number(p.meta.exif?.dateTimeOriginal) || Number(p.timestamp)
+
+// Only photos explicitly marked as favorites are eligible for a cover.
+export function highlights(photos) {
+  return photos.filter(p => p.meta.isFavorite && !p.meta.isPrivate && !p.meta.deletedAt && !isVideo(p))
+}
+
+// Build ranges from the visible order. An anchor from an older search or
+// a different collection can never select something outside this list.
+export function pickRange(list, selection, anchor, id) {
+  const next = new Set(selection)
+  const to = list.findIndex(p => p.id === id)
+  if (to < 0) return next
+  const from = anchor ? list.findIndex(p => p.id === anchor) : -1
+  if (from < 0 || from === to) {
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+  } else {
+    for (let i = Math.min(from, to); i <= Math.max(from, to); i++) next.add(list[i].id)
+  }
+  return next
+}
 export function dateLabel(t, full = false) {
   if (!t || !Number.isFinite(new Date(Number(t)).valueOf())) return '未知时间'
   return new Date(Number(t)).toLocaleString('zh-CN', {
