@@ -3,6 +3,7 @@
 @source "../index.html";
 @import "./vault.css";
 @import "./views.css";
+@import "./timeline.css";
 
 @theme inline {
   --color-accent: var(--accent);
@@ -17,18 +18,18 @@
 }
 .dark {
   color-scheme: dark;
-  --base: #0b1120;
-  --panel: #121b2d;
-  --panel-2: #1b273f;
-  --ink: #f0f3ff;
-  --muted: #a0adc6;
+  --base: #0c0f19;
+  --panel: #141827;
+  --panel-2: #22283d;
+  --ink: #f5f5ff;
+  --muted: #a9b1c9;
   --line: #d8e3ff1c;
   --hover: #f2f6ff0e;
-  --accent: #9abaff;
+  --accent: #b7bffe;
   --danger: #ff8ba3;
   --brand: #ffb3cb;
-  --glass: #10192bde;
-  --current: #5185fa25;
+  --glass: #121625e8;
+  --current: #968cfc29;
 }
 .light {
   color-scheme: light;
@@ -79,7 +80,7 @@ body { margin: 0; }
 .icon-btn.active .lucide-heart, .icon-btn.active .lucide-diamond { fill: currentColor; color: var(--brand); }
 .link { color: var(--ink); padding: 7px 10px; }
 .primary, .secondary { padding: 9px 17px; }
-.primary { color: white; background: linear-gradient(115deg,#4677e6,#566de1); box-shadow: 0 4px 18px #3757e027; }
+.primary { color: white; background: linear-gradient(115deg,#595fc7,#7650bd); box-shadow: 0 4px 18px #5654e42a; }
 .primary:not(:disabled):hover { background: linear-gradient(115deg,#5489fb,#707df6); }
 .secondary { border: 1px solid var(--line); background: var(--panel-2); }
 .secondary:hover, .secondary:focus-within { border-color: var(--accent); }
@@ -122,11 +123,11 @@ body { margin: 0; }
 .landscape > div:last-child { z-index: 1; }
 .petals i { position: absolute; width: 11px; height: 18px; background: linear-gradient(#ffe2eb,#fa9aca); border-radius: 80% 10% 70% 20%; opacity: .8; box-shadow: 0 0 14px #fda2c47a; }
 .shell {
-  isolation: isolate; position: relative; display: flex; height: 100vh; height: 100dvh; overflow: hidden;
+  isolation: isolate; position: relative; display: flex; height: 100vh; height: 100dvh; overflow: clip;
   background: radial-gradient(ellipse at 90% 0%, #627beb0c, transparent 60%),var(--base); color: var(--ink);
 }
 .vault { --base: #080913; background: radial-gradient(ellipse at 70% 0%, color-mix(in srgb,var(--vault-color) 13%,transparent), transparent 60%),var(--base); }
-.backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
+.backdrop { position: absolute; inset: 0; z-index: -1; pointer-events: none; overflow: hidden; }
 .backdrop img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.08); }
 .sidebar {
   display: flex; flex-direction: column; width: 0; flex-shrink: 0; visibility: hidden;

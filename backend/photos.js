@@ -2,6 +2,7 @@
 
 const express = require('express');
 const { validateDataUrl, sendMedia } = require('./media');
+const { cancelled } = require('./session');
 
 // Deliberately omit LONGTEXT url from all metadata queries.
 const COLUMNS = 'id, x, y, z, rotZ, width, height, analysis, analyzing, timestamp';
@@ -61,6 +62,7 @@ function photoRoutes(app, db, maxUploadBytes) {
 
   router.get('/', async (req, res) => {
     const [rows] = await db.execute('SELECT ' + COLUMNS + ' FROM photos ORDER BY timestamp DESC, id DESC');
+    if (cancelled(res)) return;
     res.json(rows.map(metadata));
   });
 
@@ -68,6 +70,7 @@ function photoRoutes(app, db, maxUploadBytes) {
 
   router.get('/:id', async (req, res) => {
     const [[row]] = await db.execute('SELECT ' + COLUMNS + ' FROM photos WHERE id = ?', [req.params.id]);
+    if (cancelled(res)) return;
     if (!row) return res.status(404).json({ error: '找不到照片' });
     res.json(metadata(row));
   });
@@ -83,15 +86,17 @@ function photoRoutes(app, db, maxUploadBytes) {
   router.post('/', reserveUpload, upload, async (req, res) => {
     const row = photo(req.body);
     await validateDataUrl(req.body.url, maxUploadBytes);
+    if (cancelled(res)) return;
     await db.execute(
       'INSERT INTO photos (' + COLUMNS + ', url) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [row.id, row.x, row.y, row.z, row.rotZ, row.width, row.height,
         row.analysis, row.analyzing, row.timestamp, req.body.url]
     );
-    res.status(201).json(metadata(row));
+    if (!cancelled(res)) res.status(201).json(metadata(row));
   });
 
   router.put('/:id', express.json({ limit: '96kb', inflate: false }), async (req, res) => {
+    if (cancelled(res)) return;
     checkMetadata(req.body);
     const { analysis, analyzing } = req.body;
     check(analysis !== undefined || analyzing !== undefined);
@@ -106,6 +111,7 @@ function photoRoutes(app, db, maxUploadBytes) {
   router.delete('/:id', async (req, res) => {
     const { id } = req.params;
     const [[row]] = await db.execute('SELECT id, analysis, timestamp FROM photos WHERE id = ?', [id]);
+    if (cancelled(res)) return;
     if (!row || row.id !== id) return res.status(404).json({ error: '找不到照片' });
     if (!inTrash(row.analysis)) return res.status(409).json({ error: '仅可彻底删除回收站中的文件，请刷新' });
 

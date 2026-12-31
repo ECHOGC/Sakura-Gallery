@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { CheckCircle2, Circle, CloudUpload, Diamond, Film, Heart, Image, LockKeyhole, MapPin, RefreshCw, Shuffle } from 'lucide-react'
+import { CheckCircle2, ChevronLeft, ChevronRight, Circle, CloudUpload, Diamond, Film, Heart, Image, LockKeyhole, RefreshCw, Shuffle } from 'lucide-react'
 import { captured, dateLabel, isVideo } from './gallery.js'
-import { Thumb } from './ui.jsx'
+import { IconButton, Thumb } from './ui.jsx'
 
+const compactTime = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
 const hints = {
   favorites: '在照片详情中点亮爱心，喜欢的照片就会出现在这里。',
   vault: '在照片详情中选择钻石图标，把珍贵的照片收入典藏。',
@@ -43,14 +44,15 @@ function tilt(event) {
 function Card({ photo, onPick, selected, selecting, vault }) {
   const m = photo.meta
   return <button aria-label={(isVideo(photo) ? '视频 ' : '照片 ') + dateLabel(captured(photo), true)}
-    aria-pressed={selecting ? selected : undefined} onClick={() => onPick(photo.id)}
+    aria-pressed={selecting ? selected : undefined} onClick={e => onPick(photo.id, e.shiftKey)}
     onMouseMove={vault && !selecting ? tilt : undefined}
     onMouseLeave={e => { e.currentTarget.style.transform = '' }}
     className={'tile group ' + (vault ? 'vault-glow-wrap aspect-[3/4]' : 'aspect-square') + (selected ? ' selected' : '')}>
     <span className={vault ? 'vault-img-container' : 'absolute inset-0'}>
       <Thumb photo={photo}/>
       <span className="tile-fade"/>
-      {vault && <span className="absolute bottom-4 left-4 text-sm font-medium text-white opacity-0 transition group-hover:opacity-100">{dateLabel(captured(photo))}</span>}
+      {!selecting && <span className="tile-caption">{vault ? dateLabel(captured(photo)) :
+        (Number.isFinite(new Date(captured(photo)).valueOf()) ? compactTime.format(captured(photo)) : '')}</span>}
       <span className="absolute top-2 right-2 flex gap-1 drop-shadow-md">
         {!vault && m.inVault && <Diamond color="var(--vault-color)" fill="var(--vault-color)"/>}
         {m.isFavorite && <Heart color="#ff6384" fill="#ff6384"/>}
@@ -63,7 +65,32 @@ function Card({ photo, onPick, selected, selecting, vault }) {
   </button>
 }
 
-export function Grid({ photos, onPick, selected, selecting, vault, order }) {
+function Spotlight({ photos, onPick }) {
+  const [id, setId] = useState(null)
+  const index = Math.max(0, photos.findIndex(p => p.id === id))
+  const photo = photos[index]
+  const date = dateLabel(captured(photo))
+  const first = photo.meta.text.trim().split(/\r?\n/, 1)[0].replace(/[*_#~`]/g, '').trim()
+  const title = first && first.length <= 28 && !/https?:|[<>\[\]]/i.test(first) ? first : date
+  const step = n => setId(photos[(index + n + photos.length) % photos.length].id)
+  return <section className="spotlight" aria-label="收藏回顾">
+    <button className="cover" aria-label={'查看收藏 · ' + title} onClick={() => onPick(photo.id)}>
+      <img key={photo.id} alt="" src={photo.url} decoding="async" fetchPriority="high"/>
+      <span className="cover-copy" aria-live="polite">
+        <span><Heart size={15} fill="currentColor"/>收藏回顾</span>
+        <strong>{title}</strong>
+        {title !== date && <time>{date}</time>}
+      </span>
+    </button>
+    {photos.length > 1 && <div className="cover-tools">
+      <span>{index + 1} / {photos.length}</span>
+      <IconButton icon={ChevronLeft} label="上一张收藏" onClick={() => step(-1)}/>
+      <IconButton icon={ChevronRight} label="下一张收藏" onClick={() => step(1)}/>
+    </div>}
+  </section>
+}
+
+export function Grid({ photos, onPick, selected, selecting, vault, order, covers, gridSize }) {
   const groups = useMemo(() => {
     const dates = new Map()
     for (const p of photos) {
@@ -73,7 +100,8 @@ export function Grid({ photos, onPick, selected, selecting, vault, order }) {
     }
     return [...dates]
   }, [photos, vault, order])
-  return <div className="scroll-area">
+  return <div className={'scroll-area timeline grid-' + gridSize}>
+    {covers?.length > 0 && <Spotlight photos={covers} onPick={onPick}/>}
     {groups.map(([day, list]) => <section key={day} className="mb-6">
       {day && <h3 className="date-heading">{day}<span>{list.length} 项</span></h3>}
       <div className={vault ? 'vault-grid' : 'photo-grid'}>{list.map(p =>

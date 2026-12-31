@@ -24,15 +24,30 @@ function sessionRoutes(app, { password, secureCookie, maxUploadBytes }, aiEnable
     return cookiePattern.exec(req.headers.cookie || '')?.[1];
   }
 
-  function valid(req) {
-    return (sessions.get(token(req)) || 0) > now();
+  // Cancellation is scoped to one browser session. Other logged-in devices
+  // keep playing media even when this browser signs out or rotates its cookie.
+  function revoke(id) {
+    const entry = sessions.get(id);
+    if (!entry) return;
+    sessions.delete(id);
+    clearTimeout(entry.timer);
+    entry.controller.abort();
+  }
+
+  function current(req) {
+    const id = token(req);
+    const entry = sessions.get(id);
+    if (!entry) return null;
+    if (entry.expiry > now()) return entry;
+    revoke(id);
+    return null;
   }
 
   function status(res, authenticated) {
     res.json({ authenticated, aiEnabled: authenticated && aiEnabled, maxUploadBytes });
   }
 
-  app.get('/api/session', (req, res) => status(res, valid(req)));
+  app.get('/api/session', (req, res) => status(res, Boolean(current(req))));
   app.post('/api/session', express.json({ limit: '8kb', inflate: false }), (req, res) => {
     const time = now();
     // Do not trust client-supplied forwarding headers. Cache entries also have a hard cap.
@@ -52,25 +67,41 @@ function sessionRoutes(app, { password, secureCookie, maxUploadBytes }, aiEnable
     }
 
     failures.delete(key);
-    sessions.delete(token(req));
-    for (const [id, expiry] of sessions) if (expiry <= time) sessions.delete(id);
-    if (sessions.size >= MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
+    revoke(token(req));
+    for (const [id, session] of sessions) if (session.expiry <= time) revoke(id);
+    if (sessions.size >= MAX_SESSIONS) revoke(sessions.keys().next().value);
     const id = randomBytes(32).toString('hex');
-    sessions.set(id, time + LIFETIME);
+    sessions.set(id, {
+      expiry: time + LIFETIME,
+      controller: new AbortController(),
+      timer: setTimeout(() => revoke(id), LIFETIME).unref()
+    });
     res.cookie(name, id, { ...cookie, maxAge: LIFETIME });
     status(res, true);
   });
 
   app.delete('/api/session', (req, res) => {
-    sessions.delete(token(req));
+    revoke(token(req));
     res.clearCookie(name, cookie);
     status(res, false);
   });
 
   app.use('/api', (req, res, next) => {
-    if (!valid(req)) return res.status(401).json({ error: '请先登录' });
+    const entry = current(req);
+    if (!entry) return res.status(401).json({ error: '请先登录' });
+    res.locals.sessionSignal = entry.controller.signal;
     next();
   });
 }
 
-module.exports = { sessionRoutes };
+// Check again after asynchronous work and before sending sensitive responses
+// or contacting an optional third-party service.
+function cancelled(res) {
+  if (res.destroyed) return true;
+  if (!res.locals.sessionSignal?.aborted) return false;
+  if (res.headersSent) res.destroy();
+  else res.status(401).json({ error: '请先登录' });
+  return true;
+}
+
+module.exports = { sessionRoutes, cancelled };

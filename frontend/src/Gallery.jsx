@@ -1,9 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArchiveRestore, Box, CheckCircle, CircleAlert, CloudUpload, Edit3, Grid2X2, ListChecks, LoaderCircle,
-  LockKeyhole, LogOut, PanelLeft, RefreshCw, Search, X } from 'lucide-react'
+  Grid3X3, Image as PhotoIcon, LayoutGrid, LockKeyhole, LogOut, PanelLeft, PanelsTopLeft, RefreshCw, Search, X } from 'lucide-react'
 import { api } from './api.js'
 import { mediaTypes } from './files.js'
-import { availableAlbums, filterPhotos, isVideo, newAlbum } from './gallery.js'
+import { availableAlbums, filterPhotos, highlights, isVideo, newAlbum, pickRange } from './gallery.js'
 import { saveSettings, settings } from './preferences.js'
 import { useLibrary } from './useLibrary.js'
 import { AlbumDialog, BatchBar, PrivateGate } from './Actions.jsx'
@@ -16,6 +16,7 @@ import SakuraEffect from './SakuraEffect.jsx'
 
 const Detail = lazy(() => import('./Detail.jsx'))
 const wide = () => window.matchMedia('(min-width: 768px)').matches
+const sizes = [['small', '紧凑', Grid3X3], ['medium', '标准', LayoutGrid], ['large', '大图', PanelsTopLeft]]
 
 export default function Gallery({ session, initialSettings, onLogout }) {
   const [config, setConfig] = useState(initialSettings)
@@ -24,6 +25,9 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   const [search, setSearch] = useState('')
   const [order, setOrder] = useState('upload_desc')
   const [opened, setOpened] = useState(null)
+  const [detailFull, setDetailFull] = useState(false)
+  const searchBox = useRef(null)
+  const anchor = useRef(null)
   const [modal, setModal] = useState('')
   const [selection, setSelection] = useState(null)
   const [unlocked, setUnlocked] = useState(false)
@@ -81,11 +85,38 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     return n
   }, [photos])
   const title = album?.name || (vault ? config.vaultName : pages[route]?.[0]) || '图库'
-  const detail = list.find(p => p.id === opened)
+  const detailIndex = list.findIndex(p => p.id === opened)
+  const detail = list[detailIndex]
   const wallpaper = photos.find(p => p.id === config.bgPhoto && !p.meta.deletedAt && !p.meta.isPrivate && !isVideo(p))
   const canUpload = !trash && !locked && !['map', 'settings'].includes(route) && !route.startsWith('smart_')
   const isGallery = route !== 'settings' && !locked
   const showWall = album?.viewType === '3d' && !selection
+  const covers = useMemo(() => route === 'all' && !search && !selection ? highlights(list) : [], [list, route, search, selection])
+  const regularGrid = isGallery && !vault && !showWall && route !== 'map'
+  useEffect(() => { anchor.current = null }, [list, !!selection])
+  useEffect(() => {
+    function shortcut(e) {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey || document.querySelector('dialog[open]')) return
+      if (e.key === 'Escape' && e.target === searchBox.current) {
+        e.preventDefault()
+        if (search) setSearch('')
+        else searchBox.current.blur()
+        return
+      }
+      if (e.target.closest('input, textarea, select, video, [contenteditable]')) return
+      if (sidebar && !wide()) {
+        if (e.key === 'Escape') setSidebar(false)
+        return
+      }
+      if (e.key === '/' && searchBox.current) {
+        e.preventDefault()
+        searchBox.current.focus()
+        searchBox.current.select()
+      } else if (e.key === 'Escape' && !busy) setSelection(null)
+    }
+    window.addEventListener('keydown', shortcut)
+    return () => window.removeEventListener('keydown', shortcut)
+  }, [sidebar, search, busy])
 
   function go(next) {
     if (!privateView || !['private', 'privateTrash'].includes(next)) setUnlocked(false)
@@ -118,17 +149,18 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   function toggleView(viewType) {
     apply({ albums: albums.map(a => a.id === route ? { ...a, viewType } : a) })
   }
-  function choose(id) {
-    if (!selection) return setOpened(id)
+  function choose(id, extend = false) {
+    if (!selection) {
+      setDetailFull(false)
+      setOpened(id)
+      return
+    }
     if (busy) return
-    const next = new Set(selected)
-    if (next.has(id)) next.delete(id)
-    else next.add(id)
-    setSelection(next)
+    setSelection(pickRange(list, selected, extend ? anchor.current : null, id))
+    if (!extend || !anchor.current) anchor.current = id
   }
   function navigate(direction) {
-    const index = list.findIndex(p => p.id === opened)
-    setOpened(list[(index + direction + list.length) % list.length]?.id)
+    setOpened(list[(detailIndex + direction + list.length) % list.length]?.id)
   }
   async function logout() {
     if (busy) return
@@ -152,7 +184,8 @@ export default function Gallery({ session, initialSettings, onLogout }) {
       upload={() => fileInput.current.click()} limit={+(maxBytes / 1048576).toFixed(1)}/>
     if (route === 'map') return <MapView photos={list} onPick={choose}/>
     if (showWall) return <Wall photos={list} onPick={choose}/>
-    return <Grid photos={list} onPick={choose} selecting={!!selection} {...{ selected, vault, order }}/>
+    return <Grid photos={list} onPick={choose} selecting={!!selection} {...{ selected, vault, order }}
+      gridSize={config.gridSize} covers={config.showHighlights ? covers : []}/>
   }
   return <div className={'shell ' + (vault ? 'dark vault' : config.theme)} style={{ '--vault-color': config.vaultColor }}
     onDragOver={e => {
@@ -165,7 +198,7 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     {!vault && wallpaper && <div className="backdrop" style={{ opacity: 1 - config.bgOpacity }}>
       <img alt="" src={wallpaper.url} style={{ filter: 'blur(' + config.blurLevel + 'px)' }}/>
     </div>}
-    {config.enableSakura && <SakuraEffect config={config}/>}
+    {config.enableSakura && <SakuraEffect config={config} paused={!!detail || !!modal || locked}/>}
     <Sidebar {...{ route, go, albums, counts, logo, config }} open={sidebar} toggle={() => setSidebar(!sidebar)} create={() => setModal('album')}/>
     <main className="relative flex min-w-0 flex-1 flex-col">
       <header className="toolbar">
@@ -174,8 +207,9 @@ export default function Gallery({ session, initialSettings, onLogout }) {
         {album && <IconButton icon={Edit3} label="重命名相册" onClick={() => setModal('rename')}/>}
         <span className="grow"/>
         {isGallery && <div className="searchbox"><Search/>
-          <input type="search" placeholder="搜索描述、相册、日期和相机" value={search}
-            onChange={e => { setSearch(e.target.value); setSelection(null) }} aria-label="搜索此视图"/>
+          <input ref={searchBox} type="search" placeholder="搜索描述、相册、日期和相机" value={search}
+            onChange={e => { setSearch(e.target.value); setSelection(null) }} aria-label="搜索此视图" aria-keyshortcuts="/"/>
+          {!search && <kbd aria-hidden="true">/</kbd>}
         </div>}
         {canUpload && <button className="primary" disabled={busy || loading} onClick={() => fileInput.current.click()}
           title="上传原件，可能含 EXIF 与 GPS 坐标" aria-label="上传照片或视频"><CloudUpload/><span className="hidden sm:inline">上传</span></button>}
@@ -184,14 +218,23 @@ export default function Gallery({ session, initialSettings, onLogout }) {
         <IconButton label="退出登录" icon={LogOut} disabled={busy} onClick={logout}/>
       </header>
       {isGallery && <div className="subbar">
-        <span className="muted text-sm">{list.length} 项</span>
+        <span className="muted text-sm tabular-nums">{list.length} 项</span>
         <IconButton label="刷新图库" icon={RefreshCw} onClick={refresh} disabled={busy || loading}/>
+        {selection && <span className="selection-tip">按住 Shift 连选 · Esc 退出</span>}
         {privateView && <>
           <button className="link text-xs!" onClick={() => go(trash ? 'private' : 'privateTrash')}>
             <ArchiveRestore/>{trash ? '返回隐私空间' : '最近删除'}</button>
           {config.visualLock && <IconButton label="立即锁定" icon={LockKeyhole} onClick={() => { setSelection(null); setUnlocked(false) }}/>}
         </>}
         <span className="grow"/>
+        {covers.length > 0 && <IconButton icon={PhotoIcon} active={config.showHighlights}
+          label={config.showHighlights ? '收起收藏回顾' : '显示收藏回顾'} aria-pressed={config.showHighlights}
+          onClick={() => apply({ showHighlights: !config.showHighlights })}/>}
+        {regularGrid && !selection && <div role="group" className="grid-sizes" aria-label="缩略图大小">
+          {sizes.map(([size, label, icon]) => <IconButton key={size} icon={icon} label={label + '视图'}
+            active={size === config.gridSize} aria-pressed={size === config.gridSize}
+            onClick={() => apply({ gridSize: size })}/>)}
+        </div>}
         {album && !selection && <div className="flex">
           <IconButton label="时间线" icon={Grid2X2} active={!showWall} onClick={() => toggleView('grid')}/>
           <IconButton label="3D 照片墙" icon={Box} active={showWall} onClick={() => toggleView('3d')}/>
@@ -199,8 +242,9 @@ export default function Gallery({ session, initialSettings, onLogout }) {
         {!showWall && route !== 'map' && <select aria-label="排序" className="sort" value={order} onChange={e => setOrder(e.target.value)}>
           <option value="upload_desc">上传最新</option><option value="upload_asc">上传最早</option><option value="capture_desc">拍摄最新</option>
         </select>}
-        {route !== 'map' && <button className="link" disabled={busy || !list.length}
-          onClick={() => setSelection(selection ? null : new Set())}><ListChecks/>{selection ? '取消选择' : '批量操作'}</button>}
+        {route !== 'map' && <button className="link batch-toggle" disabled={busy || !list.length}
+          aria-label={selection ? '取消选择' : '批量操作'} title={selection ? '取消选择' : '批量操作'}
+          onClick={() => setSelection(selection ? null : new Set())}><ListChecks/><span>{selection ? '取消选择' : '批量操作'}</span></button>}
       </div>}
       {privateView && !locked && !config.visualLock && <div className="notice">隐私空间只在界面中隐藏文件。可在系统控制台开启本机视觉锁。</div>}
       <div key={route} className="relative min-h-0 flex-1">{content()}</div>
@@ -212,6 +256,7 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     {modal && <AlbumDialog album={modal === 'rename' ? album : null} onClose={() => setModal('')} save={saveAlbum}/>}
     {detail && <Suspense fallback={<div className="toast">加载影像…</div>}>
       <Detail key={detail.id} photo={detail} {...{ change, busy, albums, vault, navigate }}
+        index={detailIndex} total={list.length} full={detailFull} setFull={setDetailFull}
         multiple={list.length > 1} aiEnabled={session.aiEnabled} close={() => setOpened(null)}/>
     </Suspense>}
     {dragging && <div className="drop"><CloudUpload size={42}/>松开以上传原件到{title}</div>}

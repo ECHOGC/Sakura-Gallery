@@ -69,10 +69,11 @@ function memoryDB() {
   } };
 }
 
-async function fixture(t, { secure = false, db = memoryDB(), dist } = {}) {
+const mockAI = app => app.post('/api/ai/describe', (req, res) => res.json({ text: 'fixture' }));
+mockAI.enabled = () => true;
+
+async function fixture(t, { secure = false, db = memoryDB(), dist, registerAI = mockAI } = {}) {
   let time = 0;
-  const registerAI = app => app.post('/api/ai/describe', (req, res) => res.json({ text: 'fixture' }));
-  registerAI.enabled = () => true;
   const app = createApp({ db, registerAI, dist, clock: () => time,
     config: readConfig({ ...env, COOKIE_SECURE: String(secure) }) });
   const server = app.listen(0, '127.0.0.1');
@@ -126,6 +127,79 @@ test('session guards every media, metadata and AI route before parsing bodies', 
   await login();
   advance(8 * 60 * 60 * 1000);
   assert.equal((await call('/photos')).status, 401);
+});
+
+test('session rotation withholds pending metadata but preserves other devices', { timeout: 5000 }, async t => {
+  const { call, login, db } = await fixture(t);
+  await login();
+  const other = await call('/session', 'POST', { password }, { Cookie: '' });
+  const device = other.headers.get('Set-Cookie').split(';')[0];
+  const waiting = Promise.withResolvers();
+  const rows = Promise.withResolvers();
+  db.execute = () => { waiting.resolve(); return rows.promise; };
+  const before = call('/photos');
+  await waiting.promise;
+  await login();
+  rows.resolve([[{ id: record.id, analysis: record.analysis }]]);
+  const response = await before;
+  assert.equal(response.status, 401);
+  assert.doesNotMatch(await response.text(), /fixture/);
+  assert.equal((await call('/photos')).status, 200);
+  await call('/session', 'DELETE');
+  assert.equal((await call('/photos', 'GET', null, { Cookie: device })).status, 200);
+});
+
+test('logout interrupts an existing media transfer without fetching further blocks', { timeout: 5000 }, async t => {
+  const { call, login, db } = await fixture(t);
+  await login();
+  // A stored legacy file large enough for three database reads.
+  const bytes = Buffer.concat([Buffer.from(png.split(',')[1], 'base64'), Buffer.alloc(1600000)]);
+  db.rows.set(record.id, { ...record, url: 'data:image/png;base64,' + bytes.toString('base64') });
+  const waiting = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const execute = db.execute;
+  let reads = 0;
+  db.execute = async (sql, args) => {
+    if (sql.startsWith('SELECT SUBSTRING(') && ++reads === 2) {
+      waiting.resolve();
+      await release.promise;
+    }
+    return execute(sql, args);
+  };
+  const response = await call('/photos/p-1/media');
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('cache-control'), /no-store/);
+  const interrupted = assert.rejects(response.arrayBuffer());
+  await waiting.promise;
+  try {
+    assert.equal((await call('/session', 'DELETE')).status, 200);
+  } finally {
+    release.resolve();
+  }
+  await interrupted;
+  assert.equal(reads, 2);
+});
+
+test('expiry cancels the in-flight provider request without returning a caption', { timeout: 5000 }, async t => {
+  const started = Promise.withResolvers();
+  const registerAI = app => require('../ai')(app, {
+    env: { AI_ENABLED: 'true', AI_BASE_URL: 'https://example.invalid/v1', AI_MODEL: 'fixture', AI_API_KEY: 'fixture' },
+    request: (url, { signal }) => new Promise((resolve, reject) => {
+      started.resolve(signal);
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    })
+  });
+  const { call, login, advance } = await fixture(t, { registerAI });
+  await login();
+  const pending = call('/ai/describe', 'POST', { image: png });
+  const signal = await started.promise;
+  assert.equal(signal.aborted, false);
+  advance(8 * 60 * 60 * 1000);
+  assert.equal((await (await call('/session')).json()).authenticated, false);
+  assert.equal(signal.aborted, true);
+  const response = await pending;
+  assert.equal(response.status, 401);
+  assert.doesNotMatch(await response.text(), /fixture|abort/i);
 });
 
 test('secure cookies, origin checks, throttling and recovery', async t => {

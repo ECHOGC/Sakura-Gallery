@@ -17,6 +17,8 @@ export function settings(raw = {}) {
   return {
     albums: [...albums.values()],
     theme: raw.theme === 'light' ? 'light' : 'dark',
+    gridSize: ['small', 'medium', 'large'].includes(raw.gridSize) ? raw.gridSize : 'medium',
+    showHighlights: raw.showHighlights !== false,
     bgPhoto: typeof raw.bgPhoto === 'string' && photoId.test(raw.bgPhoto) ? raw.bgPhoto : '',
     bgOpacity: range(raw.bgOpacity, 0, 1, 0.85),
     blurLevel: range(raw.blurLevel, 0, 60, 25),
