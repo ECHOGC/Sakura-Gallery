@@ -1,8 +1,10 @@
 'use strict';
 
 const express = require('express');
+const { createHash } = require('node:crypto');
 const { validateDataUrl, sendMedia } = require('./media');
 const { cancelled } = require('./session');
+const { createPreviews, supported } = require('./previews');
 
 // Deliberately omit LONGTEXT url from all metadata queries.
 const COLUMNS = 'id, x, y, z, rotZ, width, height, analysis, analyzing, timestamp';
@@ -12,10 +14,28 @@ function check(ok) {
   if (!ok) throw Object.assign(new Error('Invalid photo'), { status: 400 });
 }
 
+// A content revision needs no schema migration. Include the creation timestamp
+// so that an edit cannot apply to a new upload that reuses an old identifier.
+function revision(row) {
+  const fields = [row.id, Number(row.timestamp), row.analysis ?? null, Boolean(row.analyzing)];
+  return createHash('sha256').update(JSON.stringify(fields)).digest('base64url');
+}
+
+function stale(req, row) {
+  const match = req.get('If-Match');
+  return match !== undefined && match !== '"' + revision(row) + '"';
+}
+
+function conflict(res) {
+  return res.status(412).json({ error: '照片已在其他窗口变更，请刷新后再试' });
+}
+
 function metadata(row) {
   return {
     ...row,
+    revision: revision(row),
     url: '/api/photos/' + encodeURIComponent(row.id) + '/media',
+    previews: supported,
     timestamp: Number(row.timestamp),
     analyzing: Boolean(row.analyzing)
   };
@@ -53,6 +73,7 @@ function photo(body) {
 
 function photoRoutes(app, db, maxUploadBytes) {
   const router = express.Router();
+  const previews = createPreviews(db);
   let uploads = 0;
 
   router.param('id', (req, res, next, id) => {
@@ -67,12 +88,13 @@ function photoRoutes(app, db, maxUploadBytes) {
   });
 
   router.get('/:id/media', (req, res) => sendMedia(db, req, res));
+  if (supported) router.get('/:id/preview', previews.serve);
 
   router.get('/:id', async (req, res) => {
     const [[row]] = await db.execute('SELECT ' + COLUMNS + ' FROM photos WHERE id = ?', [req.params.id]);
     if (cancelled(res)) return;
-    if (!row) return res.status(404).json({ error: '找不到照片' });
-    res.json(metadata(row));
+    if (!row || row.id !== req.params.id) return res.status(404).json({ error: '找不到照片' });
+    res.set('ETag', '"' + revision(row) + '"').json(metadata(row));
   });
 
   function reserveUpload(req, res, next) {
@@ -92,6 +114,7 @@ function photoRoutes(app, db, maxUploadBytes) {
       [row.id, row.x, row.y, row.z, row.rotZ, row.width, row.height,
         row.analysis, row.analyzing, row.timestamp, req.body.url]
     );
+    previews.invalidate(row.id);
     if (!cancelled(res)) res.status(201).json(metadata(row));
   });
 
@@ -100,29 +123,41 @@ function photoRoutes(app, db, maxUploadBytes) {
     checkMetadata(req.body);
     const { analysis, analyzing } = req.body;
     check(analysis !== undefined || analyzing !== undefined);
+    const { id } = req.params;
+    const [[row]] = await db.execute('SELECT id, analysis, timestamp, analyzing FROM photos WHERE id = ?', [id]);
+    if (cancelled(res)) return;
+    if (!row || row.id !== id) return res.status(404).json({ error: '找不到照片' });
+    if (stale(req, row)) return conflict(res);
+    // Compare bytes (including NULL) atomically, not case-insensitive text.
     const [result] = await db.execute(
-      'UPDATE photos SET analysis = IF(?, ?, analysis), analyzing = IF(?, ?, analyzing) WHERE id = ?',
-      [analysis !== undefined, analysis ?? null, analyzing !== undefined, Number(analyzing ?? false), req.params.id]
+      'UPDATE photos SET analysis = IF(?, ?, analysis), analyzing = IF(?, ?, analyzing) WHERE id = ?' +
+      ' AND timestamp = ? AND CAST(analysis AS BINARY) <=> CAST(? AS BINARY) AND analyzing <=> ?',
+      [analysis !== undefined, analysis ?? null, analyzing !== undefined, Number(analyzing ?? false),
+        id, row.timestamp, row.analysis, row.analyzing]
     );
-    if (!result.affectedRows) return res.status(404).json({ error: '找不到照片' });
-    res.json({ success: true });
+    if (cancelled(res)) return;
+    if (!result.affectedRows) return conflict(res);
+    const next = revision({ ...row, ...req.body, id, timestamp: row.timestamp });
+    res.set('ETag', '"' + next + '"').json({ success: true, revision: next });
   });
 
   router.delete('/:id', async (req, res) => {
     const { id } = req.params;
-    const [[row]] = await db.execute('SELECT id, analysis, timestamp FROM photos WHERE id = ?', [id]);
+    const [[row]] = await db.execute('SELECT id, analysis, timestamp, analyzing FROM photos WHERE id = ?', [id]);
     if (cancelled(res)) return;
     if (!row || row.id !== id) return res.status(404).json({ error: '找不到照片' });
+    if (stale(req, row)) return conflict(res);
     if (!inTrash(row.analysis)) return res.status(409).json({ error: '仅可彻底删除回收站中的文件，请刷新' });
 
     // A different device may have restored or edited the photo since the
     // read. Compare exact bytes even under a case-insensitive MySQL collation.
     const [result] = await db.execute(
-      'DELETE FROM photos WHERE id = ? AND timestamp = ? AND CAST(analysis AS BINARY) = CAST(? AS BINARY)',
-      [id, row.timestamp, row.analysis]
+      'DELETE FROM photos WHERE id = ? AND timestamp = ? AND CAST(analysis AS BINARY) = CAST(? AS BINARY) AND analyzing <=> ?',
+      [id, row.timestamp, row.analysis, row.analyzing]
     );
     if (!result.affectedRows) return res.status(409).json({ error: '照片已变更，请刷新' });
-    res.json({ success: true });
+    previews.invalidate(id);
+    if (!cancelled(res)) res.json({ success: true });
   });
   app.use('/api/photos', router);
 }

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
+import PageNav, { usePage } from './PageNav.jsx'
 import { Diamond, Flower2, Image, LockKeyhole, Music, ShieldCheck, Sparkles, X } from 'lucide-react'
 import { isVideo } from './gallery.js'
 import { checkPin, lockDigest } from './preferences.js'
@@ -45,7 +46,8 @@ function LockForm({ lock, save }) {
 export default function Settings({ config, apply, photos, session, music, setMusic, logo, setLogo, notify }) {
   const [picker, setPicker] = useState(false)
   const [vaultName, setVaultName] = useState(config.vaultName)
-  const picks = photos.filter(p => !p.meta.isPrivate && !p.meta.deletedAt && !isVideo(p))
+  const picks = useMemo(() => photos.filter(p => !p.meta.isPrivate && !p.meta.deletedAt && !isVideo(p)), [photos])
+  const page = usePage(picks.length, 24)
   return <div className="scroll-area">
     <div className="settings">
       <section>
@@ -112,7 +114,7 @@ export default function Settings({ config, apply, photos, session, music, setMus
       </section>
       <section>
         <h2><LockKeyhole/>隐私空间 · 本机视觉锁</h2>
-        <p>PIN 仅用于遮挡此浏览器的隐私空间，离开空间即重新上锁。它独立于登录密码，不加密照片。其他已登录设备和直接访问接口的用户仍可查看原件。请使用 HTTPS 或 localhost 设置。</p>
+        <p>切到后台或离开隐私空间时重新上锁。切回原标签页可用 PIN 继续编辑。视觉锁仅遮挡本机界面，不加密照片。其他已登录设备和直接访问接口的用户仍可查看原件。请使用 HTTPS 或 localhost 设置。</p>
         <LockForm lock={config.visualLock} save={visualLock => {
           const ok = apply({ visualLock })
           if (ok) notify(visualLock ? '已设置本机视觉锁' : '已移除本机视觉锁')
@@ -130,8 +132,9 @@ export default function Settings({ config, apply, photos, session, music, setMus
     </div>
     {picker && <Dialog title="选择图库壁纸" onClose={() => setPicker(false)}>
       {!picks.length && <p className="muted">普通图库中暂无照片。</p>}
-      <div className="grid max-h-96 grid-cols-3 gap-2 overflow-y-auto">{picks.map((p, i) => <button key={p.id}
-        className="aspect-square overflow-hidden rounded-lg" aria-label={'设为背景 ' + (i + 1)}
+      <PageNav page={page} label="图库壁纸"/>
+      <div key={page.current} className="grid max-h-96 grid-cols-3 gap-2 overflow-y-auto">{picks.slice(page.start, page.end).map((p, i) => <button key={p.id}
+        className="aspect-square overflow-hidden rounded-lg" aria-label={'设为背景 ' + (page.start + i + 1)}
         onClick={() => { if (apply({ bgPhoto: p.id })) setPicker(false) }}><Thumb photo={p}/></button>)}</div>
     </Dialog>}
   </div>

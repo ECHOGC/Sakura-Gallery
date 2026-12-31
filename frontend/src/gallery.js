@@ -34,11 +34,33 @@ export function pickRange(list, selection, anchor, id) {
   }
   return next
 }
+const day = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' })
+const minute = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long', timeStyle: 'short' })
 export function dateLabel(t, full = false) {
   if (!t || !Number.isFinite(new Date(Number(t)).valueOf())) return '未知时间'
-  return new Date(Number(t)).toLocaleString('zh-CN', {
-    dateStyle: 'long', timeStyle: full ? 'short' : undefined
-  })
+  return (full ? minute : day).format(Number(t))
+}
+
+// Metadata edits replace the photo object. Never retain an old record or a
+// user's search terms. Album labels stay live across a rename.
+const searchIndex = new WeakMap()
+function searchableText(p, names) {
+  let text = searchIndex.get(p)
+  const m = p.meta
+  if (text === undefined) {
+    const values = [m.text, m.exif?.make, m.exif?.model, m.exif?.lens]
+    for (const stamp of new Set([+p.timestamp, captured(p)])) {
+      const date = new Date(stamp)
+      if (!Number.isFinite(date.valueOf())) continue
+      const y = date.getFullYear(), m = date.getMonth() + 1, d = date.getDate()
+      values.push(y + '年' + m + '月' + d + '日', y + '/' + m + '/' + d,
+        y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0'))
+    }
+    text = values.map(cleanText).join(' ').toLowerCase()
+    searchIndex.set(p, text)
+  }
+  for (const id of m.albums) text += ' ' + (names.get(id) || '')
+  return text
 }
 
 // Old installations use both plain descriptions and JSON. Preserve extra
@@ -59,7 +81,13 @@ export function metadata(input) {
 
 export function normalizePhoto(raw) {
   const id = cleanText(raw.id)
-  return { id, url: mediaURL(id), timestamp: raw.timestamp, meta: metadata(raw.analysis) }
+  const photo = { id, url: mediaURL(id), timestamp: raw.timestamp, meta: metadata(raw.analysis) }
+  if (typeof raw.revision === 'string' && /^[\w-]{43}$/.test(raw.revision)) photo.revision = raw.revision
+  if (raw.previews === true && !isVideo(photo)) {
+    photo.thumbnail = '/api/photos/' + id + '/preview'
+    photo.cover = photo.thumbnail + '?size=1280'
+  }
+  return photo
 }
 
 export function point(lat, lng) {
@@ -76,17 +104,13 @@ export function filterPhotos(photos, route, query, order, albums, unlocked = fal
   const trash = route === 'trash' || route === 'privateTrash'
   if (privateView && !unlocked) return []
   const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const names = new Map(albums.map(a => [a.id, a.name]))
+  const names = new Map(albums.map(a => [a.id, a.name.toLowerCase()]))
 
   const list = photos.filter(p => {
     const m = p.meta
     if (Boolean(m.isPrivate) !== privateView || Boolean(m.deletedAt) !== trash) return false
     if (terms.length) {
-      const searchable = [m.text, m.exif?.make, m.exif?.model, m.exif?.lens, ...m.albums.map(id => names.get(id))]
-      for (const t of [p.timestamp, captured(p)]) {
-        searchable.push(dateLabel(t), new Date(Number(t)).toLocaleDateString('sv-SE'), new Date(Number(t)).toLocaleDateString('zh-CN'))
-      }
-      const text = searchable.map(cleanText).join(' ').toLowerCase()
+      const text = searchableText(p, names)
       if (!terms.every(term => text.includes(term))) return false
     }
     if (privateView || trash || route === 'all') return true

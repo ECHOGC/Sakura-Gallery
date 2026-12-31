@@ -1,6 +1,17 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { constrain, fit, maxScale, refocus, swipeDirection } from '../src/photoView.js'
+import { constrain, fit, maxScale, nextSlide, railWindow, refocus, swipeDirection } from '../src/photoView.js'
+
+test('filmstrip stays bounded, automatic playback skips videos, deleted and private photos', () => {
+  assert.deepEqual(railWindow(3, 2, 7), [0, 1, 2])
+  assert.deepEqual(railWindow(10000, 9999, 3), [9997, 9998, 9999])
+  assert.deepEqual(railWindow(10000, 500, 5), [498, 499, 500, 501, 502])
+  const photos = [{}, { isPrivate: true }, { deletedAt: 10 }, { mimeType: 'video/mp4' }, {}]
+    .map(meta => ({ meta: { mimeType: 'image/jpeg', ...meta } }))
+  assert.equal(nextSlide(photos, 0), 4)
+  assert.equal(nextSlide(photos, 4), 1)
+  assert.equal(nextSlide(photos.slice(0, 4), 0), 0)
+})
 
 const wide = { width: 640, height: 320, naturalWidth: 1920, naturalHeight: 960 }
 

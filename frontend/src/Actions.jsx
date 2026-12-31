@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { ArchiveRestore, CheckCheck, Diamond, FolderPlus, LockKeyhole, LockKeyholeOpen, Trash2, X } from 'lucide-react'
 import { checkPin } from './preferences.js'
 import { Dialog, IconButton } from './ui.jsx'
@@ -21,10 +21,14 @@ export function PrivateGate({ lock, unlock, back }) {
   const [pending, setPending] = useState(false)
   async function submit(e) {
     e.preventDefault()
+    if (pending) return
+    const form = e.currentTarget
+    const pin = form.elements.pin.value
+    form.reset()
     setPending(true)
     try {
-      await checkPin(e.currentTarget.elements.pin.value, lock)
-      unlock()
+      await checkPin(pin, lock)
+      if (form.isConnected && !document.hidden) unlock()
     } catch (err) { setError(err.message) }
     finally { setPending(false) }
   }
@@ -40,6 +44,21 @@ export function PrivateGate({ lock, unlock, back }) {
         <button disabled={pending} className="primary">解锁</button></div>
     </form>
   </div>
+}
+
+// Keep drafts alive behind an opaque, non-dismissible native modal. This is a
+// local screen curtain and cannot add a second access boundary to the API.
+export function PrivacyCurtain(props) {
+  const ref = useRef(null)
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    dialog.showModal()
+    dialog.querySelector('input')?.focus()
+    return () => dialog.close()
+  }, [])
+  return <dialog ref={ref} className="privacy-curtain" aria-label="重新解锁隐私空间" onCancel={e => e.preventDefault()}>
+    <PrivateGate {...props}/>
+  </dialog>
 }
 
 export function BatchBar({ selected, photos, albums, close, change, toggleAll, privateView, trash, pending }) {

@@ -28,9 +28,15 @@ export function Dialog({ title, onClose, children, large = false, pending = fals
 }
 
 export function Thumb({ photo }) {
+  const [attempt, setAttempt] = useState(0)
   const [failed, setFailed] = useState(false)
-  const common = { src: photo.url, className: 'size-full object-cover', onError: () => setFailed(true) }
-  if (failed) return <span className="muted flex h-full flex-col items-center justify-center gap-2 text-xs"><ImageOff/>无法预览</span>
+  useEffect(() => {
+    if (!failed || attempt || !photo.thumbnail) return
+    const timer = setTimeout(() => { setAttempt(1); setFailed(false) }, 2250)
+    return () => clearTimeout(timer)
+  }, [failed, attempt, photo.thumbnail])
+  const common = { src: photo.thumbnail || photo.url, className: 'size-full object-cover', onError: () => setFailed(true) }
+  if (failed) return <span className="muted flex h-full flex-col items-center justify-center gap-2 text-xs"><ImageOff/>点开查看原件</span>
   return isVideo(photo) ? <video {...common} muted playsInline preload="metadata"/>
     : <img {...common} alt="" loading="lazy" decoding="async" onLoad={e => e.currentTarget.classList.add('ready')}/>
 }

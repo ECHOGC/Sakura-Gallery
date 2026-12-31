@@ -1,3 +1,18 @@
+import { isVideo } from './gallery.js'
+
+export function railWindow(length, index, count) {
+  const start = Math.max(0, Math.min(length - count, index - Math.floor(count / 2)))
+  return Array.from({ length: Math.min(count, length) }, (_, i) => start + i)
+}
+
+export function nextSlide(photos, index) {
+  for (let delta = 1; delta < photos.length; delta++) {
+    const p = photos[(index + delta) % photos.length]
+    if (!isVideo(p) && !p.meta.isPrivate && !p.meta.deletedAt) return delta
+  }
+  return 0
+}
+
 export const fit = { scale: 1, x: 0, y: 0 }
 export const maxScale = 5
 const clamp = (n, limit) => limit ? Math.max(-limit, Math.min(limit, n)) : 0

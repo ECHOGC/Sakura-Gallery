@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Markdown from 'react-markdown'
 import { ArchiveRestore, Camera, Check, ChevronLeft, ChevronRight, Diamond, Download, Edit3, FolderPlus,
   Heart, LockKeyhole, LockKeyholeOpen, MapPin, Maximize, Minimize, Minus, Plus, Scan, Sparkles, Trash2, X } from 'lucide-react'
@@ -8,6 +8,7 @@ import { constrain, fit, maxScale, refocus, swipeDirection } from './photoView.j
 import { previewJPEG } from './files.js'
 import { Dialog, IconButton } from './ui.jsx'
 import { LocationEditor } from './MapView.jsx'
+import Filmstrip from './Filmstrip.jsx'
 import './detail.css'
 
 const safeElements = ['p', 'strong', 'em', 'ul', 'ol', 'li', 'blockquote', 'code', 'br', 'h1', 'h2', 'h3', 'h4']
@@ -31,7 +32,7 @@ function Exif({ photo, resolution }) {
   </section>
 }
 
-function PhotoStage({ photo, media, video, full, setFull, vault, index, total, navigate,
+function PhotoStage({ photo, media, video, full, setFull, vault, index, total, navigate, togglePlay, stop,
   canNavigate, multiple, editable, failed, setFailed, resolution, setResolution }) {
   const [view, setView] = useState(fit)
   const [moving, setMoving] = useState(false)
@@ -56,6 +57,7 @@ function PhotoStage({ photo, media, video, full, setFull, vault, index, total, n
   }, [full])
 
   function zoom(factor) {
+    stop()
     const frame = media.current
     setView(v => refocus(v, v.scale * factor, frame))
   }
@@ -85,9 +87,11 @@ function PhotoStage({ photo, media, video, full, setFull, vault, index, total, n
   useEffect(() => {
     function key(e) {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey ||
-        !editable || e.target.closest?.('input, textarea, select, video, [contenteditable]')) return
+        !editable || document.querySelector('.privacy-curtain[open]') ||
+        e.target.closest?.('input, textarea, select, video, [contenteditable]')) return
       const direction = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key]
       if (e.key.toLowerCase() === 'f') setFull(!full)
+      else if (full && zoomable && togglePlay && e.key.toLowerCase() === 'p' && !e.repeat) togglePlay()
       else if (zoomable && ['+', '=', '-'].includes(e.key)) zoom(e.key === '-' ? 0.8 : 1.25)
       else if (zoomable && e.key === '0') setView(fit)
       else if (zoomed && e.shiftKey && direction) {
@@ -100,7 +104,7 @@ function PhotoStage({ photo, media, video, full, setFull, vault, index, total, n
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [editable, canNavigate, navigate, full, zoomable, zoomed])
+  }, [editable, canNavigate, navigate, full, zoomable, zoomed, togglePlay])
 
   function down(e) {
     if (e.button !== 0 || !zoomable) return
@@ -154,7 +158,10 @@ function PhotoStage({ photo, media, video, full, setFull, vault, index, total, n
           className={'picture-plane' + (zoomed ? ' enlarged' : '') + (moving ? ' moving' : '')}
           onPointerDown={down} onPointerMove={move} onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
           onDoubleClick={() => { if (editable) setFull(!full) }}>
-          {!zoomable && <span className="photo-loading" role="status">正在读取原图…</span>}
+          {!zoomable && <>
+            {photo.thumbnail && <img className="photo-placeholder" src={photo.thumbnail} alt="" onError={e => { e.currentTarget.hidden = true }}/>}
+            <span className="photo-loading" role="status">正在读取原图…</span>
+          </>}
           <img ref={media} alt="影像原图" src={photo.url} draggable={false} decoding="async" onError={() => setFailed(true)}
             onLoad={({ currentTarget: img }) => setResolution(img.naturalWidth + ' × ' + img.naturalHeight)}
             style={{ transform: 'translate3d(' + view.x + 'px,' + view.y + 'px,0) scale(' + view.scale + ')' }}/>
@@ -181,8 +188,35 @@ function PhotoStage({ photo, media, video, full, setFull, vault, index, total, n
   </div>
 }
 
-export default function Detail({ photo, change, busy, aiEnabled, albums, close, navigate, multiple, vault,
-  full = false, setFull, index = 0, total = 1 }) {
+// Keep the native modal and filmstrip mounted during navigation. Only the
+// photo-specific draft, zoom, request and gesture state belong to the key.
+export default function Detail(props) {
+  const { photo, photos, index = 0, full, multiple, busy, navigate, close } = props
+  const dismiss = useRef(close)
+  const focus = useRef(null)
+  const [ready, setReady] = useState(null)
+  const [playing, setPlaying] = useState(false)
+  const [seconds, setSeconds] = useState(5)
+  const stop = () => setPlaying(false)
+  const canPlay = full && multiple && photos && !isVideo(photo) && !photo.meta.isPrivate && !photo.meta.deletedAt
+  const togglePlay = canPlay ? () => setPlaying(v => !v) : null
+  const go = offset => {
+    stop()
+    const el = document.activeElement
+    focus.current = el?.matches('.next') ? '.next' : el?.matches('.prev') ? '.prev' : null
+    navigate(offset)
+  }
+  return <Dialog title="影像详情" large onClose={() => dismiss.current?.()}>
+    <div className="lightbox">
+      <DetailBody key={photo.id} {...props} navigate={go} {...{ dismissRef: dismiss, focus, setReady, stop, togglePlay }}/>
+      {full && multiple && photos && <Filmstrip {...{ photos, index, navigate, seconds, setSeconds, busy,
+        playing, stop, togglePlay }} loaded={ready === photo.id} jump={go}/>}
+    </div>
+  </Dialog>
+}
+
+function DetailBody({ photo, change, busy, aiEnabled, albums, close, navigate, multiple, vault,
+  full = false, setFull, index = 0, total = 1, dismissRef, focus, setReady, stop, togglePlay }) {
   const m = photo.meta
   const video = isVideo(photo)
   const media = useRef(null)
@@ -193,6 +227,8 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
   const [draft, setDraft] = useState(m.text)
   const [aiPending, setAiPending] = useState(false)
   const [error, setError] = useState('')
+  const [conflict, setConflict] = useState(false)
+  const [copied, setCopied] = useState(false)
   const [albumMenu, setAlbumMenu] = useState(false)
   const pending = busy || aiPending
   const dirty = mode === 'edit' && draft !== m.text
@@ -209,16 +245,38 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
     leave(close)
   }
 
+  useLayoutEffect(() => { dismissRef.current = dismiss })
+  useLayoutEffect(() => {
+    if (focus.current) document.querySelector('.viewer .stage ' + focus.current)?.focus({ preventScroll: true })
+    focus.current = null
+    setReady(null)
+  }, [])
+  useEffect(() => {
+    if (resolution && !failed) setReady(photo.id)
+    if (!full || failed || albumMenu || busy) stop()
+  }, [resolution, failed, full, albumMenu, busy])
   useEffect(() => () => request.current?.abort(), [])
 
   async function update(label, data, finish = false) {
-    const ok = await change([photo.id], label, data && (() => data))
+    const ok = await change([photo.id], label, data && (() => data), e => {
+      setError(e.message)
+      setConflict(e.status === 412)
+    })
     if (ok) {
       setMode('')
       setError('')
       if (finish) close()
-    } else if (data) setError('保存失败，请重试。')
+    }
     return ok
+  }
+  async function copyDraft() {
+    try {
+      await navigator.clipboard.writeText(draft)
+      setCopied(true)
+    } catch {
+      document.querySelector('.viewer textarea')?.select()
+      setError('草稿已选中，请手动复制后再刷新图库。')
+    }
   }
   async function describe() {
     const ac = request.current = new AbortController()
@@ -239,8 +297,7 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
     update('更新相册', { albums: next })
   }
   const movePrivate = m.isPrivate ? '移回图库' : '移入隐私空间'
-  return <Dialog title="影像详情" large onClose={dismiss}>
-    <div className={'detail ' + (full ? 'fullscreen' : '')}>
+  return <div className={'detail ' + (full ? 'fullscreen' : '')} onPointerDownCapture={stop} onWheelCapture={stop}>
       <div className="detail-tools">
         <IconButton label="关闭" icon={X} onClick={() => leave(close)} disabled={busy}/>
         <IconButton label={full ? '退出全屏' : '全屏看图'} icon={full ? Minimize : Maximize}
@@ -267,8 +324,9 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
             onClick={() => update('移至最近删除', { deletedAt: Date.now() }, true)}/>
         </>}
       </div>
+      {error && full && <p role="alert" className="viewer-error">{error}</p>}
       <PhotoStage {...{ photo, media, video, full, setFull, vault, index, total, navigate, multiple,
-        resolution, setResolution, failed, setFailed }} editable={editable && !albumMenu}
+        resolution, setResolution, failed, setFailed, togglePlay, stop }} editable={editable && !albumMenu}
         canNavigate={multiple && editable && !albumMenu}/>
       <aside className="info" hidden={full}>
         {error && <p role="alert" className="error">{error}</p>}
@@ -280,10 +338,12 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
           </h3>
           {mode === 'edit' ? <div className="mt-2 space-y-3">
             <textarea className="field min-h-40 w-full" aria-label="照片描述" value={draft} autoFocus disabled={busy}
-              onChange={e => setDraft(e.target.value)} placeholder="写下拍摄时的故事，支持基础 Markdown 排版"/>
+              onChange={e => { setDraft(e.target.value); setCopied(false) }} placeholder="写下拍摄时的故事，支持基础 Markdown 排版"/>
+            {conflict && <p className="muted text-sm">当前草稿仍在这里。请先复制，再关闭并刷新图库。</p>}
             <div className="flex justify-end gap-2">
-              <button className="secondary" disabled={busy} onClick={() => setMode('')}>取消</button>
-              <button className="primary" disabled={busy} onClick={() => update('保存描述', { text: draft })}>保存描述</button>
+              <button className="secondary" disabled={busy} onClick={() => leave(() => setMode(''))}>取消</button>
+              {conflict ? <button className="primary" onClick={copyDraft}>{copied ? '已复制' : '复制草稿'}</button>
+                : <button className="primary" disabled={busy} onClick={() => update('保存描述', { text: draft })}>保存描述</button>}
             </div>
           </div> : <>
             {m.text ? <div className="markdown-body"><Markdown allowedElements={safeElements} unwrapDisallowed skipHtml>{m.text}</Markdown></div>
@@ -318,5 +378,4 @@ export default function Detail({ photo, change, busy, aiEnabled, albums, close, 
         </button>)}</div>
       </Dialog>}
     </div>
-  </Dialog>
 }

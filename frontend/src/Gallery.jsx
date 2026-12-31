@@ -6,7 +6,7 @@ import { mediaTypes } from './files.js'
 import { availableAlbums, filterPhotos, highlights, isVideo, newAlbum, pickRange } from './gallery.js'
 import { saveSettings, settings } from './preferences.js'
 import { useLibrary } from './useLibrary.js'
-import { AlbumDialog, BatchBar, PrivateGate } from './Actions.jsx'
+import { AlbumDialog, BatchBar, PrivacyCurtain, PrivateGate } from './Actions.jsx'
 import { IconButton, MusicPlayer } from './ui.jsx'
 import Sidebar, { pages } from './Sidebar.jsx'
 import { Empty, Grid, Wall } from './Views.jsx'
@@ -25,12 +25,14 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   const [search, setSearch] = useState('')
   const [order, setOrder] = useState('upload_desc')
   const [opened, setOpened] = useState(null)
+  const [sequence, setSequence] = useState(null)
   const [detailFull, setDetailFull] = useState(false)
   const searchBox = useRef(null)
   const anchor = useRef(null)
   const [modal, setModal] = useState('')
   const [selection, setSelection] = useState(null)
   const [unlocked, setUnlocked] = useState(false)
+  const [covered, setCovered] = useState(false)
   const [toast, setToast] = useState(null)
   const [dragging, setDragging] = useState(false)
   const [music, setMusic] = useState(null)
@@ -39,7 +41,7 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   const [leaving, setLeaving] = useState(false)
   const fileInput = useRef(null)
   const notify = useCallback((message, error = false) => setToast({ message, error }), [])
-  const { photos, error, loading, refresh, change, progress, upload } = useLibrary(notify)
+  const { photos, error, loading, refresh, change, progress, upload, stopBatch } = useLibrary(notify)
   const busy = !!progress || leaving
   const maxBytes = session.maxUploadBytes || 20 * 1048576
 
@@ -67,8 +69,24 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   const privateView = route === 'private' || route === 'privateTrash'
   const trash = route === 'trash' || route === 'privateTrash'
   const locked = privateView && !!config.visualLock && !unlocked
+  const protectedView = privateView && !!config.visualLock && unlocked
+  useEffect(() => {
+    if (!protectedView) return
+    function cover() {
+      document.querySelectorAll('.viewer video').forEach(video => video.pause())
+      setCovered(true)
+    }
+    function visibility() { if (document.hidden) cover() }
+    visibility()
+    window.addEventListener('pagehide', cover)
+    document.addEventListener('visibilitychange', visibility)
+    return () => {
+      window.removeEventListener('pagehide', cover)
+      document.removeEventListener('visibilitychange', visibility)
+    }
+  }, [protectedView])
   const list = useMemo(() => filterPhotos(photos, route, search, order, albums, !locked), [photos, route, search, order, albums, locked])
-  const selected = useMemo(() => new Set(list.filter(p => selection?.has(p.id)).map(p => p.id)), [list, selection])
+  const selected = useMemo(() => new Set(selection ? list.filter(p => selection.has(p.id)).map(p => p.id) : []), [list, selection])
   const counts = useMemo(() => {
     const n = Object.create(null)
     for (const p of photos) {
@@ -85,8 +103,17 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     return n
   }, [photos])
   const title = album?.name || (vault ? config.vaultName : pages[route]?.[0]) || '图库'
-  const detailIndex = list.findIndex(p => p.id === opened)
-  const detail = list[detailIndex]
+  const viewer = useMemo(() => {
+    if (!sequence) return list
+    const live = new Map(list.map(p => [p.id, p]))
+    return sequence.map(id => live.get(id)).filter(Boolean)
+  }, [list, sequence])
+  const detailIndex = opened ? viewer.findIndex(p => p.id === opened) : -1
+  const detail = viewer[detailIndex]
+  useEffect(() => {
+    // An edit can remove a photo from a search, favorites or album.
+    if (opened && !detail) { setOpened(null); setSequence(null) }
+  }, [opened, detail])
   const wallpaper = photos.find(p => p.id === config.bgPhoto && !p.meta.deletedAt && !p.meta.isPrivate && !isVideo(p))
   const canUpload = !trash && !locked && !['map', 'settings'].includes(route) && !route.startsWith('smart_')
   const isGallery = route !== 'settings' && !locked
@@ -119,8 +146,10 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   }, [sidebar, search, busy])
 
   function go(next) {
+    setCovered(false)
     if (!privateView || !['private', 'privateTrash'].includes(next)) setUnlocked(false)
     setOpened(null)
+    setSequence(null)
     setModal('')
     setRoute(next)
     setSearch('')
@@ -149,8 +178,9 @@ export default function Gallery({ session, initialSettings, onLogout }) {
   function toggleView(viewType) {
     apply({ albums: albums.map(a => a.id === route ? { ...a, viewType } : a) })
   }
-  function choose(id, extend = false) {
+  function choose(id, extend = false, ids = null) {
     if (!selection) {
+      setSequence(ids)
       setDetailFull(false)
       setOpened(id)
       return
@@ -160,7 +190,7 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     if (!extend || !anchor.current) anchor.current = id
   }
   function navigate(direction) {
-    setOpened(list[(detailIndex + direction + list.length) % list.length]?.id)
+    setOpened(viewer[(detailIndex + direction + viewer.length) % viewer.length]?.id)
   }
   async function logout() {
     if (busy) return
@@ -184,21 +214,22 @@ export default function Gallery({ session, initialSettings, onLogout }) {
       upload={() => fileInput.current.click()} limit={+(maxBytes / 1048576).toFixed(1)}/>
     if (route === 'map') return <MapView photos={list} onPick={choose}/>
     if (showWall) return <Wall photos={list} onPick={choose}/>
-    return <Grid photos={list} onPick={choose} selecting={!!selection} {...{ selected, vault, order }}
+    return <Grid photos={list} onPick={choose} selecting={!!selection} {...{ selected, vault, order, opened, search }}
       gridSize={config.gridSize} covers={config.showHighlights ? covers : []}/>
   }
   return <div className={'shell ' + (vault ? 'dark vault' : config.theme)} style={{ '--vault-color': config.vaultColor }}
+    data-covered={covered && protectedView || undefined}
     onDragOver={e => {
       if (!e.dataTransfer.types.includes('Files')) return
       e.preventDefault()
-      if (canUpload && !busy && !opened && !modal) setDragging(true)
+      if (canUpload && !covered && !busy && !opened && !modal) setDragging(true)
     }}
     onDragLeave={e => { if (!e.relatedTarget) setDragging(false) }}
-    onDrop={e => { e.preventDefault(); setDragging(false); uploadFiles(e.dataTransfer.files) }}>
+    onDrop={e => { e.preventDefault(); setDragging(false); if (!covered) uploadFiles(e.dataTransfer.files) }}>
     {!vault && wallpaper && <div className="backdrop" style={{ opacity: 1 - config.bgOpacity }}>
-      <img alt="" src={wallpaper.url} style={{ filter: 'blur(' + config.blurLevel + 'px)' }}/>
+      <img alt="" src={wallpaper.cover || wallpaper.url} style={{ filter: 'blur(' + config.blurLevel + 'px)' }}/>
     </div>}
-    {config.enableSakura && <SakuraEffect config={config} paused={!!detail || !!modal || locked}/>}
+    {config.enableSakura && <SakuraEffect config={config} paused={!!detail || !!modal || locked || covered}/>}
     <Sidebar {...{ route, go, albums, counts, logo, config }} open={sidebar} toggle={() => setSidebar(!sidebar)} create={() => setModal('album')}/>
     <main className="relative flex min-w-0 flex-1 flex-col">
       <header className="toolbar">
@@ -255,14 +286,21 @@ export default function Gallery({ session, initialSettings, onLogout }) {
     {music && !selection && <MusicPlayer file={music} close={() => setMusic(null)}/>}
     {modal && <AlbumDialog album={modal === 'rename' ? album : null} onClose={() => setModal('')} save={saveAlbum}/>}
     {detail && <Suspense fallback={<div className="toast">加载影像…</div>}>
-      <Detail key={detail.id} photo={detail} {...{ change, busy, albums, vault, navigate }}
-        index={detailIndex} total={list.length} full={detailFull} setFull={setDetailFull}
-        multiple={list.length > 1} aiEnabled={session.aiEnabled} close={() => setOpened(null)}/>
+      <Detail photo={detail} photos={viewer} {...{ change, busy, albums, vault, navigate }}
+        index={detailIndex} total={viewer.length} full={detailFull} setFull={setDetailFull}
+        multiple={viewer.length > 1} aiEnabled={session.aiEnabled} close={() => { setOpened(null); setSequence(null) }}/>
     </Suspense>}
+    {covered && protectedView && <PrivacyCurtain lock={config.visualLock} unlock={() => setCovered(false)} back={() => {
+      if (!opened || window.confirm('返回图库会关闭当前影像并放弃未保存的内容，继续吗？')) go('all')
+    }}/>}
     {dragging && <div className="drop"><CloudUpload size={42}/>松开以上传原件到{title}</div>}
     {(toast || progress) && <div className="toast surface" role={toast?.error ? 'alert' : 'status'}>
       {progress ? <LoaderCircle className="animate-spin"/> : toast.error ? <CircleAlert className="danger"/> : <CheckCircle className="text-accent"/>}
-      {progress || toast.message}
+      {progress ? <>
+        <span>{progress.action} {progress.current} / {progress.total}</span>
+        {progress.current < progress.total && <button className="link" disabled={progress.stopping} onClick={stopBatch}>
+          {progress.stopping ? '即将停止' : '本项完成后停止'}</button>}
+      </> : toast.message}
       {!progress && <IconButton icon={X} label="关闭通知" onClick={() => setToast(null)}/>}
     </div>}
   </div>
